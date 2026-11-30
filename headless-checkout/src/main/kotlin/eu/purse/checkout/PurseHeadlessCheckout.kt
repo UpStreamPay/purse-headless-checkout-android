@@ -1072,19 +1072,19 @@ class PurseHeadlessCheckout private constructor(
      * [applySecondary] for a [SecondaryToken]. The latest known state of the token is used, so a
      * stale instance from an earlier [savedSecondaryTokens] emission is fine.
      *
+     * @throws PurseCheckoutException.MethodDisabled (`METHOD_DISABLED`) when the token is disabled —
+     * typically [DisabledState.TokenInitFailed], its issuer refused the `/init` — with the reason on
+     * [PurseCheckoutException.MethodDisabled.disabled], as web does (SDK-12583 #18).
+     * `FAILED_TO_INIT_SECONDARY_TOKEN` stays reserved for a card tokenized during the session
+     * ([getSecondaryToken]).
      * @throws PurseCheckoutException.SecondaryTokenizationFailed with
-     * [PurseErrorCode.SECONDARY_TOKEN_EMPTY_BALANCE] while the balance isn't resolved yet or is
-     * zero, or with [PurseErrorCode.FAILED_TO_INIT_SECONDARY_TOKEN] when the token's own `/init`
-     * failed (it is [DisabledState.TokenInitFailed]).
+     * [PurseErrorCode.SECONDARY_TOKEN_EMPTY_BALANCE] while the balance isn't resolved yet or is zero.
+     * @throws PurseCheckoutException.InvalidTake as the [SecondaryToken] overload — notably
+     * `INVALID_TAKE_AMOUNT` when [amount] is missing on a splittable card.
      */
     fun applySecondary(token: SavedSecondaryToken, amount: BigDecimal? = null) {
         val current = savedSecondary(token.id) ?: token
-        if (current.disabled != null) {
-            throw PurseCheckoutException.SecondaryTokenizationFailed(
-                "saved token ${token.id} is disabled (${current.disabled.code})",
-                PurseErrorCode.FAILED_TO_INIT_SECONDARY_TOKEN,
-            )
-        }
+        current.disabled?.let { throw PurseCheckoutException.MethodDisabled(token.id, it) }
         if (!current.balanceResolved || current.balance.signum() <= 0) {
             throw PurseCheckoutException.SecondaryTokenizationFailed(
                 if (current.balanceResolved) {

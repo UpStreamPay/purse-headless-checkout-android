@@ -1267,10 +1267,14 @@ class PurseHeadlessCheckoutTest {
             // Not a session-terminal answer: the checkout itself is still usable.
             assertEquals(SessionState.READY, checkout.sessionState.value)
 
-            val thrown = assertThrows(PurseCheckoutException.SecondaryTokenizationFailed::class.java) {
-                checkout.applySecondary(failed)
+            // Web's METHOD_DISABLED, with the reason; FAILED_TO_INIT_SECONDARY_TOKEN is for a card
+            // tokenized during the session (SDK-12583 #18).
+            val thrown = assertThrows(PurseCheckoutException.MethodDisabled::class.java) {
+                checkout.applySecondary(failed, BigDecimal("1.00"))
             }
-            assertEquals(PurseErrorCode.FAILED_TO_INIT_SECONDARY_TOKEN, thrown.code)
+            assertEquals(PurseErrorCode.METHOD_DISABLED, thrown.code)
+            assertEquals(DisabledState.Code.TOKEN_INIT_FAILED, thrown.disabled.code)
+            assertTrue(checkout.amountSplit.value.isEmpty())
         }
     }
 

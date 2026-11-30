@@ -270,8 +270,8 @@ amount-driven ones their context. `code` is the enum to branch on.
 | `Submitting` | all items, for the duration of `submitPayment` | A payment is being submitted. |
 
 Predicates: `isFiltered`, `isTechnicallyDisabled`, `requiresUiClear`, `isRecoverable`,
-`isRecomputable`. A disabled item cannot enter the split — `setPrimary` / `setPrimaryToken` throw
-`MethodDisabled`, `applySecondary(saved)` throws `SecondaryTokenizationFailed` — and a technically
+`isRecomputable`. A disabled item cannot enter the split — `setPrimary` / `setPrimaryToken` and
+`applySecondary(saved)` throw `MethodDisabled` (`METHOD_DISABLED`, the reason on `disabled`) — and a technically
 disabled one gets a `PaymentElement` with no UI. Merchants show `message`; the demo shows `code`.
 
 ### `PaymentSplit`
@@ -300,7 +300,7 @@ or an applied `SecondaryToken`). The full list is what `submitPayment` sends to 
 | `registrationOf` | `fun registrationOf(token: SecondaryToken): RegistrationState` | The save decision for a **temporary** gift card — defaults from its method's `SaveTokenMode`; always `registered = false` for a saved one. |
 | `registerSecondary` | `fun registerSecondary(token: SecondaryToken, registered: Boolean = true, name: String? = null)` | Ask to keep a temporary gift card (optionally named) — travels into that card's `/validate` item as `payment_preferences.registration` + `payment_data.card.token_label`. Throws `WalletOperationFailed(TOKEN_NOT_REGISTERABLE / INVALID_TOKEN_NAME / TOKEN_NAME_EXISTS)`. |
 | `savedSecondaryTokens` | `StateFlow<List<SavedSecondaryToken>>` | The session's saved gift cards, balances resolving in the background. |
-| `applySecondary` | `fun applySecondary(token: SavedSecondaryToken, amount: BigDecimal? = null)` | Draws a saved gift card in (latest state is used, a stale instance is fine). Throws `SecondaryTokenizationFailed(SECONDARY_TOKEN_EMPTY_BALANCE)` while unresolved / empty, `(FAILED_TO_INIT_SECONDARY_TOKEN)` when its `/init` failed. |
+| `applySecondary` | `fun applySecondary(token: SavedSecondaryToken, amount: BigDecimal? = null)` | Draws a saved gift card in (latest state is used, a stale instance is fine). Throws `MethodDisabled` (`METHOD_DISABLED`, `disabled` = `TokenInitFailed`) when its issuer refused the `/init`, as on web; `SecondaryTokenizationFailed(SECONDARY_TOKEN_EMPTY_BALANCE)` while unresolved / empty. `FAILED_TO_INIT_SECONDARY_TOKEN` is only for a card tokenized during the session (`getSecondaryToken`). |
 | `removeSecondary` | `fun removeSecondary(token: SavedSecondaryToken)` | Puts a saved gift card's amount back. |
 | `editToken` / `deleteToken` | `suspend fun editToken(token: SavedSecondaryToken, name: String)` / `suspend fun deleteToken(token: SavedSecondaryToken)` | Rename / delete a saved gift card through the wallet — same rules and errors as the card overloads (§7). Delete also clears it from the split. |
 
