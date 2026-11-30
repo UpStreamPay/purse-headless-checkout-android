@@ -116,8 +116,10 @@ suspend fun deleteToken(token: SavedSecondaryToken)
   call it alone to just read a balance. `SecondaryToken` carries `balance`, `totalBalance`, `pan`,
   `cvv`, `name`, `expirationDate`, `takePolicy` (`NONE` splittable / `MAX` non-splittable), `limit`.
   It implements `SplitSource`.
-- **`applySecondary`** draws the token into the split, clamped to `min(amount, balance, remaining,
-  limit)`; a `MAX`-policy token always takes the full cap. The reactive `remainingAmountToPay`,
+- **`applySecondary`** draws the token into the split. A `NONE`-policy (splittable) token takes
+  exactly `amount`, which is required, and is refused — not clamped — when it is missing, negative,
+  above the balance or what is left (`INVALID_TAKE_AMOUNT`) or above `limit` (`MAX_AMOUNT_REACHED`),
+  as web's `ensureTakePolicy`; a `MAX`-policy token always takes the full cap. The reactive `remainingAmountToPay`,
   `isPaymentFulfilled` and `amountSplit` update.
 - **`secondaryConfig`** exposes the form rules: `requiresCvv(pan)`, `validatePan(pan)`,
   `validateCvv(cvv)`, plus `takePolicy` — `null` when the method has no registered config.

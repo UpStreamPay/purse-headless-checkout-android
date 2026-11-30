@@ -294,7 +294,7 @@ or an applied `SecondaryToken`). The full list is what `submitPayment` sends to 
 | `setPrimary` | `fun setPrimary(method: PrimaryMethod?)` | Choose (or clear, with `null`) the primary covering the remaining amount. Throws `MethodDisabled` (`METHOD_DISABLED`) for a disabled method, judged on the live state. Triggers a `refresh()` of all reactive state. |
 | `secondaryConfig` | `fun secondaryConfig(method: SecondaryMethod): SecondaryConfig?` | The per-partner form/take-policy rules for a secondary method — `null` if none registered (shipped or via `SecondaryConfigs.register`; e.g. `ancv-connect` is not shipped). |
 | `getSecondaryToken` | `suspend fun getSecondaryToken(method: SecondaryMethod, pan: String, cvv: String? = null): SecondaryToken` | `POST /init` — tokenizes a card and returns its balance **without** touching the split. Validate PAN/CVV via `secondaryConfig` first. |
-| `applySecondary` | `fun applySecondary(token: SecondaryToken, amount: BigDecimal? = null)` | Draws an already-tokenized `token` into the split. `amount == null` takes as much as the order needs, capped by the balance and the method's `payment_max_amount`. An explicit `amount` is checked like web's `ensureTakePolicy`: throws `InvalidTake` — `INVALID_TAKE_AMOUNT` (negative, above the balance or above what is left), `MAX_AMOUNT_REACHED` (above the method's maximum), `USAGE_LIMIT_ERROR` (the method's `usage_per_session_limit` is already used up by other tokens in the split). |
+| `applySecondary` | `fun applySecondary(token: SecondaryToken, amount: BigDecimal? = null)` | Draws an already-tokenized `token` into the split. A splittable card (`takePolicy == NONE`) takes exactly `amount`, which is required; a non-splittable one (`MAX`) takes as much as the order needs, capped by the balance and the method's `payment_max_amount`, and ignores `amount`. `amount` is checked like web's `ensureTakePolicy`: throws `InvalidTake` — `INVALID_TAKE_AMOUNT` (missing on a splittable card, negative, above the balance or above what is left), `MAX_AMOUNT_REACHED` (above the method's maximum), `USAGE_LIMIT_ERROR` (the method's `usage_per_session_limit` is already used up by other tokens in the split). |
 | `removeSecondary` | `fun removeSecondary(token: SecondaryToken)` | Removes a previously applied token from the split. |
 | `appliedSecondaries` | `List<SecondaryToken>` | Applied tokens, in the order they were added. |
 | `registrationOf` | `fun registrationOf(token: SecondaryToken): RegistrationState` | The save decision for a **temporary** gift card — defaults from its method's `SaveTokenMode`; always `registered = false` for a saved one. |
@@ -328,7 +328,7 @@ data class SecondaryToken(
 ```
 
 `balance` is what's spendable now; `totalBalance` is the full instrument balance when a partner
-distinguishes it. `takePolicy` is `NONE` (splittable — `applySecondary`'s `amount` caps the draw)
+distinguishes it. `takePolicy` is `NONE` (splittable — `applySecondary`'s `amount` is the draw, and is required)
 or `MAX` (non-splittable — always takes the full cap regardless of `amount`). `saveTokenMode` is
 the method's effective save-token policy (set by `getSecondaryToken`); `canBeRegistered` is `true`
 for a temporary token under `PREFER` / `PREFER_NO`, never for a saved one (`isSaved`).
@@ -864,7 +864,7 @@ interactive plugin.
 | `PurseCheckoutException.SubmitBlocked` | `submitPayment`, `setSession` | A submit is in flight, or the session's one validation is spent (`SUBMIT_BLOCKED`). |
 | `PurseCheckoutException.CheckoutTornDown` | everything after `teardown()` | The checkout was released (`CHECKOUT_TORN_DOWN`). |
 | `PurseCheckoutException.MethodDisabled` | `setPrimary`, `setPrimaryToken`, a self-submitting coordinator's approval | The item's `disabled` state is set — `disabled` says why (`METHOD_DISABLED`). |
-| `PurseCheckoutException.InvalidTake` | `applySecondary` with an explicit amount | `INVALID_TAKE_AMOUNT`, `MAX_AMOUNT_REACHED` or `USAGE_LIMIT_ERROR`. |
+| `PurseCheckoutException.InvalidTake` | `applySecondary` on a splittable card, without an amount or with an invalid one | `INVALID_TAKE_AMOUNT`, `MAX_AMOUNT_REACHED` or `USAGE_LIMIT_ERROR`. |
 | `PurseCheckoutException.HookFailed` | `submitPayment` (`onBeforeValidate`), coordinators (`onRedirection`) | A merchant hook threw — `hook` names it, `cause` is the merchant's exception. `ON_BEFORE_VALIDATE_HOOK_FAILED` aborts the submit with nothing sent; `POST_VALIDATE_FAILED` (`onRedirection`) opens no redirect. Neither moves the split. |
 | `PurseCheckoutException.NoSecondaryConfig` | `getSecondaryToken` | No `SecondaryConfig` registered for this secondary method. |
 | `PurseCheckoutException.InvalidSecondaryCard` | `getSecondaryToken` | Client-side PAN/CVV validation failed. |

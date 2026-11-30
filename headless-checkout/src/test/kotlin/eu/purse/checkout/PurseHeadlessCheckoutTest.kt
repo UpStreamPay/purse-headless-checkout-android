@@ -148,7 +148,7 @@ class PurseHeadlessCheckoutTest {
             name = "gift",
             balance = BigDecimal("10.00"),
         )
-        checkout.applySecondary(token)
+        checkout.applySecondary(token, BigDecimal("4.80"))
 
         assertTrue(checkout.isPaymentFulfilled.value)
         assertEquals(0, BigDecimal.ZERO.compareTo(checkout.remainingAmountToPay.value))
@@ -308,6 +308,7 @@ class PurseHeadlessCheckoutTest {
                 id = "illicado-giftcard-1", partner = giftCard.partner, method = giftCard.method,
                 pan = "9250004781234567890", cvv = "123", name = "gift", balance = BigDecimal("10.00"),
             ),
+            BigDecimal("4.80"),
         )
         val seen = recordEvents()
 
@@ -415,6 +416,7 @@ class PurseHeadlessCheckoutTest {
                 id = "illicado-giftcard-1", partner = giftCard.partner, method = giftCard.method,
                 pan = "9250004781234567890", cvv = "123", name = "gift", balance = BigDecimal("2.00"),
             ),
+            BigDecimal("2.00"),
         )
         checkout.setPrimary(checkout.primaryMethods.single { it.method == Method.CreditCard })
         assertTrue(checkout.isPaymentFulfilled.value)
@@ -520,6 +522,7 @@ class PurseHeadlessCheckoutTest {
                 id = "illicado-giftcard-7890", partner = giftCard.partner, method = giftCard.method,
                 pan = "9250004781234567890", cvv = "123", name = "gift", balance = BigDecimal("1.00"),
             ),
+            BigDecimal("1.00"),
         )
 
         assertEquals(0, BigDecimal("3.80").compareTo(host.amount.value))
@@ -544,6 +547,7 @@ class PurseHeadlessCheckoutTest {
                 id = "illicado-giftcard-7890", partner = giftCard.partner, method = giftCard.method,
                 pan = "9250004781234567890", cvv = "123", name = "gift", balance = BigDecimal("10.00"),
             ),
+            BigDecimal("4.80"),
         )
 
         assertEquals(0, BigDecimal.ZERO.compareTo(host.amount.value))
@@ -1209,7 +1213,7 @@ class PurseHeadlessCheckoutTest {
             assertEquals("123", sent.getJSONObject("payment_data").getJSONObject("card").getString("csc"))
 
             // Applying it draws the whole 4.80 order down — no primary needed.
-            checkout.applySecondary(resolved)
+            checkout.applySecondary(resolved, BigDecimal("4.80"))
             assertEquals(0, BigDecimal.ZERO.compareTo(checkout.remainingAmountToPay.value))
             assertTrue(checkout.isPaymentFulfilled.value)
             val split = checkout.amountSplit.value.single()
@@ -1242,7 +1246,7 @@ class PurseHeadlessCheckoutTest {
 
             // The stale instance is fine once the balance lands — the latest state is what's applied.
             awaitUntil { checkout.savedSecondaryTokens.value.single().balanceResolved }
-            checkout.applySecondary(pending)
+            checkout.applySecondary(pending, BigDecimal("4.80"))
             assertEquals("gc-1", checkout.amountSplit.value.single().source.id)
         }
     }
@@ -1383,7 +1387,7 @@ class PurseHeadlessCheckoutTest {
             val checkout = checkout(widgetData = CheckoutTestSessions.widgetData(apiUrl = api.apiRoot))
             val keepable = temporaryGiftCard(eu.purse.core.payment.SaveTokenMode.PREFER)
             checkout.registerSecondary(keepable, name = "gift one")
-            checkout.applySecondary(keepable) // 10.00 covers the 4.80 order alone
+            checkout.applySecondary(keepable, BigDecimal("4.80")) // 10.00 covers the 4.80 order alone
             assertTrue(checkout.isPaymentFulfilled.value)
 
             runBlocking { checkout.submitPayment() }
@@ -1476,6 +1480,7 @@ class PurseHeadlessCheckoutTest {
                 id = "illicado-giftcard-7890", partner = giftCard.partner, method = giftCard.method,
                 pan = "9250004781234567890", cvv = "123", name = "gift", balance = BigDecimal("2.00"),
             ),
+            BigDecimal("2.00"),
         )
         assertEquals(0, BigDecimal("2.80").compareTo(checkout.remainingAmountToPay.value))
 
@@ -1523,7 +1528,7 @@ class PurseHeadlessCheckoutTest {
     /** A checkout whose whole amount a gift card covers, so a submit needs no plugin. */
     private fun coveredCheckout(api: FakePaymentApi, checker: ServerDatetimeChecker = offlineChecker()): PurseHeadlessCheckout {
         val checkout = checkout(widgetData = CheckoutTestSessions.widgetData(apiUrl = api.apiRoot), checker = checker)
-        checkout.applySecondary(temporaryGiftCard(eu.purse.core.payment.SaveTokenMode.NEVER)) // 10.00 covers 4.80
+        checkout.applySecondary(temporaryGiftCard(eu.purse.core.payment.SaveTokenMode.NEVER), BigDecimal("4.80")) // 10.00 covers 4.80
         return checkout
     }
 

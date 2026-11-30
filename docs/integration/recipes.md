@@ -142,10 +142,22 @@ val giftCard = checkout.secondaryMethods.single { it.partner == Partner.Illicado
 val rules = checkout.secondaryConfig(giftCard)                 // requiresCvv(pan), validatePan, validateCvv
 
 val token = withContext(Dispatchers.IO) { checkout.getSecondaryToken(giftCard, pan, cvv) }   // /init, split untouched
-checkout.applySecondary(token)                                  // as much as the order needs…
-checkout.applySecondary(token, BigDecimal("2.00"))              // …or a capped slice (splittable cards only)
+checkout.applySecondary(token, BigDecimal("2.00"))              // a splittable card takes the slice you ask for
+checkout.applySecondary(token, wholeTake(token))                // as much as the card can cover (below)
+
+// Balance, the method's maximum, and what is left to pay counting the card's own slice (re-applying replaces it).
+fun wholeTake(card: SecondaryToken): BigDecimal {
+    val ownSlice = checkout.amountSplit.value.firstOrNull { it.source.id == card.id }?.amount ?: BigDecimal.ZERO
+    return listOfNotNull(card.balance, card.limit, checkout.remainingAmountToPay.value + ownSlice).min()
+}
+fun wholeTake(saved: SavedSecondaryToken) =
+    wholeTake((checkout.savedSecondaryTokens.value.firstOrNull { it.id == saved.id } ?: saved).asSecondaryToken())
 checkout.removeSecondary(token)
 ```
+
+The amount is required on a splittable card (`SecondaryTakePolicy.NONE`): without it
+`applySecondary` throws `INVALID_TAKE_AMOUNT`, as on web. A non-splittable card (`MAX`) takes the most
+it can cover and ignores it. Mind the method's maximum too (`token.limit`, `MAX_AMOUNT_REACHED`).
 
 `remainingAmountToPay` and `amountSplit` follow every change. Gift cards covering everything make
 the payment fulfilled with no primary.
@@ -164,7 +176,7 @@ saved.forEach { card ->
     SavedGiftCardRow(
         balance = card.balance.takeIf { card.balanceResolved },   // null → "checking…"
         unavailable = card.disabled != null,
-        onUse = { checkout.applySecondary(card) },
+        onUse = { checkout.applySecondary(card, wholeTake(card)) },
         onRemove = { checkout.removeSecondary(card) },
     )
 }

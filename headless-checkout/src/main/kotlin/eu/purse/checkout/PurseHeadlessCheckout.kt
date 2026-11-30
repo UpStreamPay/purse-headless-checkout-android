@@ -1029,9 +1029,14 @@ class PurseHeadlessCheckout private constructor(
         }
 
     /**
-     * Draw an applied [token] down against what's left. For a splittable (gift-card) token, [amount]
-     * caps the draw (defaults to the most it can cover); non-splittable tokens ignore it. See
-     * [PursePaymentSplitter].
+     * Draw an applied [token] down against what's left. A splittable gift card
+     * ([SecondaryTakePolicy.NONE][eu.purse.checkout.payment.secondary.SecondaryTakePolicy.NONE])
+     * takes exactly [amount], which it requires, as on web; a non-splittable one (`MAX`, loyalty)
+     * takes the most it can cover and ignores [amount]. See [PursePaymentSplitter].
+     *
+     * @throws PurseCheckoutException.InvalidTake `INVALID_TAKE_AMOUNT` when [amount] is missing on
+     * a splittable card, or is negative, above the balance or above what is left to pay;
+     * `MAX_AMOUNT_REACHED` / `USAGE_LIMIT_ERROR` as described on [PursePaymentSplitter.takeSplit].
      */
     fun applySecondary(token: SecondaryToken, amount: BigDecimal? = null) {
         splitter.takeSplit(token, amount)

@@ -188,8 +188,12 @@ shopper on the screen with a message; the method is disabled on `paymentMethods`
 ```kotlin
 val giftCard = checkout.secondaryMethods.first()
 val token = withContext(Dispatchers.IO) { checkout.getSecondaryToken(giftCard, pan, cvv) }   // reads the balance
-checkout.applySecondary(token)                       // draws it into the split; remainingAmountToPay moves
+checkout.applySecondary(token, BigDecimal("10.00"))  // draws 10.00 into the split; remainingAmountToPay moves
 ```
+
+The amount is required for a splittable gift card (`token.takePolicy == SecondaryTakePolicy.NONE`):
+without it `applySecondary` throws `InvalidTake` with `INVALID_TAKE_AMOUNT`, as on web. A
+non-splittable card (`MAX`, loyalty) always takes the most it can cover and ignores the amount.
 
 When gift cards cover the whole amount, `isPaymentFulfilled` is `true` with no primary and
 `checkout.submitPayment()` sends them alone.
