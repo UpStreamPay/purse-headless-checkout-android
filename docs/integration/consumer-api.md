@@ -768,7 +768,9 @@ or back to `READY` when a merchant `onBeforeValidate` hook aborted it before any
 **One submit per session.** Before anything leaves the device the session's expiry is re-checked
 against the server clock, then an atomic latch moves `READY`/`ERROR` to `SUBMITTING`: a second call
 while one is in flight (a double tap, from any thread), or after the API has answered about the
-payment — approved *or declined* — is refused with `SubmitBlocked` and never reaches the PSP. Only a
+payment — approved *or declined* — is refused with `SubmitBlocked` and never reaches the PSP. (A
+payment element's or a coordinator's `submit()` absorbs a second tap silently instead, as web's
+surfaces do: one outcome per attempt.) Only a
 `/validate` the API refused outright (a 5xx, a transport failure) leaves the session submittable.
 While in flight, every item reads `DisabledState.Submitting`; the lock lifts when the call returns.
 

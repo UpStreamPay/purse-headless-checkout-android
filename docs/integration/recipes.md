@@ -457,6 +457,12 @@ What comes back: the session, the primary selection, the applied gift cards and 
 save decisions, and what the native steps collected. What does not: a card form's input (never
 saved, by design) and `hooks` / `options` (they hold code — pass the same ones to `restore`).
 
+**The shopper types the card again.** Secure fields keep the card number and CVV out of the app's
+memory and storage, so nothing of them survives the process; keeping a vault token across process
+death is out of scope. The restored card form is empty, its item reads unfulfilled until it is
+filled again, and the rest of the checkout (selection, gift cards, save decision) is intact. Tell
+the shopper, e.g. "Please enter your card details again". Web behaves the same after a page reload.
+
 If a submit had already left the device, the restored `sessionState` is `SUBMITTED` and
 `submitPayment` refuses: confirm the outcome from your backend (recipe 9) instead of
 letting the shopper pay twice. The return from the redirect Activity after the process was killed
