@@ -87,6 +87,7 @@ if (cardMethod.canBeRegistered) {                           // save_token_mode P
     checkout.register(cardMethod, registered = true, name = "holiday card")
     // throws WalletOperationFailed(INVALID_TOKEN_NAME / TOKEN_NAME_EXISTS)
 }
+// On a method that can't be registered, register() is ignored with a warning, as on web.
 ```
 
 ## 4. Google Pay and PayPal

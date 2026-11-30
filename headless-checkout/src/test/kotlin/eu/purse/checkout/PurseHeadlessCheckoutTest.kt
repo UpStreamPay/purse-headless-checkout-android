@@ -2,6 +2,7 @@ package eu.purse.checkout
 
 import eu.purse.checkout.monitoring.CheckoutEventBus
 import eu.purse.checkout.monitoring.CheckoutEventCode
+import eu.purse.checkout.monitoring.EventLevel
 import eu.purse.checkout.payment.item.DisabledState
 import eu.purse.checkout.payment.item.PrimaryMethod
 import eu.purse.checkout.payment.registration.RegistrationState
@@ -717,12 +718,21 @@ class PurseHeadlessCheckoutTest {
         checkout.register(card, registered = false)
         assertFalse(checkout.registrationOf(card).registered)
 
-        // No save_token settings at all: NEVER — registering throws.
+        // No save_token settings at all: NEVER — registering is ignored with a warning, as on web
+        // (SDK-12583 #28): no exception, the decision stays the policy's.
         assertFalse(paypal.canBeRegistered)
-        val thrown = assertThrows(PurseCheckoutException.WalletOperationFailed::class.java) {
+        val seen = mutableListOf<eu.purse.checkout.monitoring.CheckoutMonitoringEvent>()
+        val unsubscribe = CheckoutEventBus.getInstance().subscribe(CheckoutEventBus.Scope.ALL) { seen += it }
+        try {
             checkout.register(paypal)
+        } finally {
+            unsubscribe()
         }
-        assertEquals(PurseErrorCode.METHOD_NOT_REGISTERABLE, thrown.code)
+        assertFalse(checkout.registrationOf(paypal).registered)
+        val event = seen.single()
+        assertEquals(CheckoutEventCode.HEADLESS_CHECKOUT_METHOD_REGISTER to EventLevel.WARNING, event.code to event.type)
+        assertEquals("METHOD_NOT_REGISTERABLE", event.payload!!.getString("code"))
+        assertFalse("nothing was decided: no opt-in to count", event.payload!!.has("saveToken"))
     }
 
     @Test

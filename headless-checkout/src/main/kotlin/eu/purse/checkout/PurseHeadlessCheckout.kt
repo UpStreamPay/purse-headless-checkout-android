@@ -687,15 +687,30 @@ class PurseHeadlessCheckout private constructor(
      * — web's `method.register(value, {name})`. The label must match web's
      * `^[a-zA-Z0-9\s]{1,25}$` and be unique across saved tokens.
      *
-     * @throws PurseCheckoutException.WalletOperationFailed METHOD_NOT_REGISTERABLE /
-     * INVALID_TOKEN_NAME / TOKEN_NAME_EXISTS.
+     * On a method whose `save_token_mode` leaves the shopper no choice ([PrimaryMethod.canBeRegistered]
+     * `false`) the call is ignored with a warning, as on web (`TOKEN_NOT_REGISTERABLE` on the console):
+     * a log line and a WARNING `HEADLESS_CHECKOUT_METHOD_REGISTER` carrying `code: METHOD_NOT_REGISTERABLE`
+     * (no `saveToken`), no exception, the decision unchanged (SDK-12583 #28).
+     *
+     * @throws PurseCheckoutException.WalletOperationFailed INVALID_TOKEN_NAME / TOKEN_NAME_EXISTS.
      */
     fun register(method: PrimaryMethod, registered: Boolean = true, name: String? = null) {
         if (!method.canBeRegistered) {
-            throw PurseCheckoutException.WalletOperationFailed(
-                "${method.id} cannot be registered (save_token_mode=${method.saveTokenMode})",
-                PurseErrorCode.METHOD_NOT_REGISTERABLE,
+            Log.w(
+                "PurseHeadlessCheckout",
+                "${method.id} cannot be registered (save_token_mode=${method.saveTokenMode}), ignoring register($registered)",
             )
+            bus.post(
+                CheckoutEventCode.HEADLESS_CHECKOUT_METHOD_REGISTER,
+                EventLevel.WARNING,
+                // No `saveToken`: nothing was decided, so an opt-in count must not see one.
+                monitoringPayload(
+                    "partner" to method.partner.wireValue,
+                    "method" to method.method.wireValue,
+                    "code" to PurseErrorCode.METHOD_NOT_REGISTERABLE.name,
+                ),
+            )
+            return
         }
         if (name != null) validateTokenLabel(name, excludingTokenId = null)
         registrationByMethod[method.id] =
