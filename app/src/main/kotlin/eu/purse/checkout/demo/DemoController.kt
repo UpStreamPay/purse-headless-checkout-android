@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import eu.purse.checkout.PurseCheckoutException
 import eu.purse.checkout.PurseHeadlessCheckout
 import eu.purse.checkout.element.PaymentElement
 import eu.purse.checkout.payment.item.DisabledState
@@ -569,7 +570,13 @@ class DemoController(private val activity: ComponentActivity) {
                 return
             }
         }
-        co.applySecondary(token, requested ?: wholeTake(co, token))
+        try {
+            co.applySecondary(token, requested ?: wholeTake(co, token))
+        } catch (e: PurseCheckoutException.InvalidTake) {
+            // Above the balance, the rest to pay or the method's maximum, or a usage limit spent.
+            state.error = activity.getString(R.string.giftcard_error, e.message)
+            return
+        }
         val applied = co.amountSplit.value.firstOrNull { it.source.id == token.id }?.amount ?: BigDecimal.ZERO
         state.appliedLabel = activity.getString(R.string.giftcard_applied, applied.toString())
         sessionDetails = summarize(co)
