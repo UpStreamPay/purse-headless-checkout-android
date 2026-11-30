@@ -364,8 +364,8 @@ no plugin registered for klarna/installments — add the `eu.purse:headless-chec
 ```
 
 The same line is logged at `PurseHeadlessCheckout.init` (tag `PurseHeadlessCheckout`, level W), and
-`submitPayment` throws `PurseCheckoutException.NoPluginRegistered`. Building the element (or that
-submit) also disables the method with `PARTNER_UI_FATAL_ERROR` for the rest of the session, as web
+`setPrimary` throws `PurseCheckoutException.MethodDisabled` (`METHOD_DISABLED`, the message in
+`disabled`). Building the element (or that `setPrimary`) also disables the method with `PARTNER_UI_FATAL_ERROR` for the rest of the session, as web
 does; the same happens to a method whose `configurations.template` no plugin serves outside
 redirection mode. Add the dependency, or hide the method in this build with `init(disabledMethods = setOf(MethodKey(partner, method)))`.
 

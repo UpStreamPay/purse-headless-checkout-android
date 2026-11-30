@@ -433,6 +433,24 @@ class PurseHeadlessCheckout private constructor(
     }
 
     /**
+     * Refuse to engage an item no plugin serves (a missing partner artifact, a template nothing
+     * registers) — SDK-12583 #44. Web refuses at engagement too, since such an element never
+     * fulfills; `METHOD_DISABLED` rather than web's `ELEMENT_NOT_FULFILLED`, because natively an
+     * unfilled form may be engaged. The item is retired as [refuseUnservedSplit] would at submit,
+     * so [paymentMethods] shows why; [refuseUnservedSplit] stays as the net for a split restored
+     * from a saved state.
+     */
+    private fun requireServed(live: PaymentItem): PaymentItem {
+        if (isServed(live)) return live
+        retireUnserved(live)
+        throw PurseCheckoutException.MethodDisabled(
+            live.id,
+            meansOfPayment.firstOrNull { it.id == live.id }?.disabled
+                ?: DisabledState.PartnerUiFatalError(PartnerArtifacts.missingPluginMessage(live.partner, live.method)),
+        )
+    }
+
+    /**
      * Eligibility pre-check — web's `getEligibilityCheck` at session build
      * (`item-factory/primaries.ts:118`): a plugin that rejects the current client/session gets its
      * method deactivated with the filtered PLUGIN_INCOMPATIBLE code before it is rendered.
@@ -634,12 +652,15 @@ class PurseHeadlessCheckout private constructor(
      * Choose (or clear, with `null`) the primary method that covers the remaining amount.
      *
      * @throws PurseCheckoutException.MethodDisabled when [method] is disabled (its `disabled` state,
-     * or a submit in flight) — web's `METHOD_DISABLED` — or the current session no longer offers it
-     * (a stale instance from before [setSession]).
+     * or a submit in flight) — web's `METHOD_DISABLED` — the current session no longer offers it
+     * (a stale instance from before [setSession]), or no plugin serves it (a missing partner
+     * artifact): that method is then retired with [DisabledState.PartnerUiFatalError] and the split
+     * is left as it was (unless that method already was the primary — engaged by [restore] — which
+     * the retirement clears).
      */
     fun setPrimary(method: PrimaryMethod?) {
         val live = if (method != null) {
-            val live = requireSelectable(method) as PrimaryMethod
+            val live = requireServed(requireSelectable(method)) as PrimaryMethod
             bus.post(
                 CheckoutEventCode.HEADLESS_CHECKOUT_METHOD_SET_PRIMARY,
                 payload = monitoringPayload("partner" to method.partner.wireValue, "method" to method.method.wireValue),
@@ -671,10 +692,10 @@ class PurseHeadlessCheckout private constructor(
      * `false`), for which no CVV exists.
      *
      * @throws PurseCheckoutException.MethodDisabled when [token] is disabled — web's `METHOD_DISABLED` —
-     * or the current session no longer offers it.
+     * the current session no longer offers it, or no plugin serves it (retired, as in [setPrimary]).
      */
     fun setPrimaryToken(token: PaymentToken) {
-        val live = requireSelectable(token) as PaymentToken
+        val live = requireServed(requireSelectable(token)) as PaymentToken
         bus.post(
             CheckoutEventCode.HEADLESS_CHECKOUT_PRIMARY_TOKEN_SET_AS_PRIMARY,
             payload = monitoringPayload("partner" to token.partner.wireValue, "method" to token.method.wireValue),
@@ -1398,7 +1419,10 @@ class PurseHeadlessCheckout private constructor(
         }
         // No amount change — publish without recompute, mirroring web where recompute only runs on
         // a `primaryReach` change (a recoverable state must not be wiped by its own deactivation).
+        // Saved cards live on their own flow: a retired token must read disabled there too.
         _paymentMethods.value = visibleMethods()
+        _paymentTokens.value = visibleTokens()
+        _savedSecondaryTokens.value = visibleSavedSecondaryTokens()
     }
 
     /**

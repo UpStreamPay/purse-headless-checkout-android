@@ -198,7 +198,10 @@ class PurseHeadlessCheckoutTest {
                   "cb6x": {
                     "configurations": {
                       "stable": true, "labels": ["primary"], "position": 1,
-                      "settings": { "registration_mode": "ON_SESSION", "payment_max_amount": 475.00 }
+                      "settings": {
+                        "registration_mode": "ON_SESSION", "payment_max_amount": 475.00,
+                        "merchant_specifics": { "integration_mode": "redirection" }
+                      }
                     }
                   }
                 },
@@ -261,6 +264,7 @@ class PurseHeadlessCheckoutTest {
                   "creditcard": {
                     "configurations": {
                       "stable": true, "labels": ["primary"], "position": 1,
+                      "vault": { "vendor": "purse" },
                       "settings": { "registration_mode": "ON_SESSION" }
                     }
                   }
@@ -823,7 +827,7 @@ class PurseHeadlessCheckoutTest {
     }
 
     @Test
-    fun `submitPayment refuses and retires a primary no plugin serves`() {
+    fun `setPrimary refuses and retires a primary no plugin serves`() {
         // A partner/method pair no shipped plugin claims: no vault, no template, no fallback.
         val json = JSONObject(CheckoutTestSessions.samplePaymentSessionJson)
         json.getJSONObject("protocols").put(
@@ -838,19 +842,86 @@ class PurseHeadlessCheckoutTest {
         )
         val checkout = checkout(widgetData = CheckoutTestSessions.widgetData(json.toString()))
         val acme = checkout.primaryMethods.single { it.partner == Partner.Other("acme") }
-        checkout.setPrimary(acme)
-
-        assertThrows(PurseCheckoutException.NoPluginRegistered::class.java) {
-            runBlocking { checkout.submitPayment() }
+        val seen = recordEvents()
+        val refused = try {
+            assertThrows(PurseCheckoutException.MethodDisabled::class.java) { checkout.setPrimary(acme) }
+        } finally {
+            seen.stop()
         }
-        // Retired for the session, as on web (SDK-12575), rather than left selectable; nothing was
-        // sent, so the checkout stays submittable with another method.
+
+        // Refused at engagement with METHOD_DISABLED (SDK-12583 #44), the reason on `disabled`, and
+        // retired for the session, as on web (SDK-12575); the split is unchanged, so the checkout
+        // stays submittable with another method.
+        assertEquals(PurseErrorCode.METHOD_DISABLED, refused.code)
+        assertEquals(DisabledState.Code.PARTNER_UI_FATAL_ERROR, refused.disabled.code)
+        assertFalse(seen.contains(CheckoutEventCode.HEADLESS_CHECKOUT_METHOD_SET_PRIMARY))
         assertEquals(
             DisabledState.Code.PARTNER_UI_FATAL_ERROR,
             checkout.primaryMethods.single { it.id == acme.id }.disabled?.code,
         )
         assertTrue(checkout.amountSplit.value.isEmpty())
         assertEquals(SessionState.READY, checkout.sessionState.value)
+    }
+
+    @Test
+    fun `setPrimaryToken refuses a saved token no plugin serves and paymentTokens shows it retired`() {
+        val json = JSONObject(CheckoutTestSessions.samplePaymentSessionJson)
+        json.getJSONObject("protocols").put(
+            "acme",
+            JSONObject(
+                """
+                { "wallet": { "configurations": {
+                    "stable": true, "labels": ["acme", "wallet", "primary"], "position": 9, "settings": {} },
+                  "integrated_tokens": [ {
+                    "id": "acme-1", "value": "acme-value-1", "favorite": false, "name": "my acme",
+                    "source": "MERCHANT", "created_at": "2026-03-01T00:00:00Z", "description": {} } ] } }
+                """,
+            ),
+        )
+        val checkout = checkout(widgetData = CheckoutTestSessions.widgetData(json.toString()))
+        val token = checkout.paymentTokens.value.single { it.id == "acme-1" }
+        assertNull(token.disabled)
+
+        val refused = assertThrows(PurseCheckoutException.MethodDisabled::class.java) { checkout.setPrimaryToken(token) }
+
+        assertEquals(DisabledState.Code.PARTNER_UI_FATAL_ERROR, refused.disabled.code)
+        assertEquals(
+            "the token flow shows why, not a selectable row",
+            DisabledState.Code.PARTNER_UI_FATAL_ERROR,
+            checkout.paymentTokens.value.single { it.id == "acme-1" }.disabled?.code,
+        )
+        assertTrue(checkout.amountSplit.value.isEmpty())
+    }
+
+    @Test
+    fun `submitPayment still refuses and retires an unserved primary restored from a saved state`() {
+        // restore() replays the primary without setPrimary's check: the submit-time net (SDK-12575) catches it.
+        val json = JSONObject(CheckoutTestSessions.samplePaymentSessionJson)
+        json.getJSONObject("protocols").put(
+            "acme",
+            JSONObject().put(
+                "voucher",
+                JSONObject().put(
+                    "configurations",
+                    JSONObject("""{"stable": true, "labels": ["acme", "voucher", "primary"], "position": 9, "settings": {}}"""),
+                ),
+            ),
+        )
+        val checkout = checkout(widgetData = CheckoutTestSessions.widgetData(json.toString()))
+        val acme = checkout.primaryMethods.single { it.partner == Partner.Other("acme") }
+        val saved = checkout.saveState().also { it.json.put(CheckoutSavedState.PRIMARY_ID, acme.id) }
+        val restored = PurseHeadlessCheckout.restore(saved, datetimeChecker = offlineChecker())
+        assertEquals(acme.id, restored.amountSplit.value.single().source.id)
+
+        assertThrows(PurseCheckoutException.NoPluginRegistered::class.java) {
+            runBlocking { restored.submitPayment() }
+        }
+        assertEquals(
+            DisabledState.Code.PARTNER_UI_FATAL_ERROR,
+            restored.primaryMethods.single { it.id == acme.id }.disabled?.code,
+        )
+        assertTrue(restored.amountSplit.value.isEmpty())
+        assertEquals(SessionState.READY, restored.sessionState.value)
     }
 
     @Test
@@ -874,8 +945,8 @@ class PurseHeadlessCheckoutTest {
         val checkout = checkout(widgetData = CheckoutTestSessions.widgetData(json.toString()))
         val wero = checkout.primaryMethods.single { it.partner == Partner.Other("axepta") }
         assertNull(PluginRegistry.getPlugin(wero.partner, wero.method, checkout.session.source))
-        checkout.setPrimary(wero)
-
+        // Refused when engaged (SDK-12583 #44); building its element retires it the same way.
+        assertThrows(PurseCheckoutException.MethodDisabled::class.java) { checkout.setPrimary(wero) }
         checkout.retireUnserved(wero)
 
         val retired = checkout.primaryMethods.single { it.id == wero.id }
