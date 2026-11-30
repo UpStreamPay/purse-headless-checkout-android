@@ -166,7 +166,7 @@ redirection methods creation runs a `POST /init`.
 ```kotlin
 override fun onOutcome(outcome: PaymentOutcome) = when (outcome) {
     is PaymentOutcome.Completed -> if (outcome.isSuccess) showSuccess() else showDeclined(outcome.status)
-    PaymentOutcome.ReturnedFromRedirect -> confirmWithBackend()          // below
+    is PaymentOutcome.ReturnedFromRedirect -> confirmWithBackend(outcome.returnUrl)   // below
     PaymentOutcome.Canceled -> Unit                                      // the shopper backed out, nothing changed
     is PaymentOutcome.Failed -> showError(outcome.error)                 // a PurseException with a stable code
 }
@@ -175,7 +175,9 @@ override fun onOutcome(outcome: PaymentOutcome) = when (outcome) {
 - `Completed` — `/validate` answered directly. `status` is the API's verdict: `PaymentStatus.SUCCESS`
   is a payment, anything else a declined payment.
 - `ReturnedFromRedirect` — the shopper came back from a redirect (3-D Secure, PayPal, a PSP page).
-  That is **not** an outcome. Ask your backend: it reads the session with its merchant credentials,
+  That is **not** an outcome. `returnUrl` is the URL they came back on, with the platform's signed
+  `purse-redirection-data` token when it sent them through the session's return URL — the SDK does not
+  verify it, so pass it to your backend. Ask your backend: it reads the session with its merchant credentials,
   which the app cannot (the Payment API answers `401` to the client key). See
   [recipe 9](recipes.md#9-confirm-after-a-redirect-ask-your-backend). `paymentStatus()` /
   `awaitPaymentOutcome()` are deprecated for that reason.

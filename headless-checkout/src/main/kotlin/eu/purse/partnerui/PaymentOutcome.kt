@@ -28,8 +28,14 @@ sealed class PaymentOutcome {
      * The shopper came back from a redirect (3-D Secure, a PSP page, PayPal's approval). This is
      * **not** an outcome: the final redirect is built server-side and can land on a URL this client
      * cannot read. Confirm from your backend.
+     *
+     * [returnUrl] is the URL the shopper came back on. When the platform sent them back through
+     * the session's return URL it carries `purse-redirection-data`, the signed token a web return
+     * page receives (`authorization_status`, `payment_id`) — the same as web's merchant page gets.
+     * The SDK does not verify that token: forward it to your backend, or read the session there,
+     * before showing a result. `null` when the redirect was cut short by process death.
      */
-    data object ReturnedFromRedirect : PaymentOutcome()
+    data class ReturnedFromRedirect(val returnUrl: String? = null) : PaymentOutcome()
 
     /** The shopper backed out — a dismissed wallet sheet, an abandoned approval, a closed redirect page. */
     data object Canceled : PaymentOutcome()

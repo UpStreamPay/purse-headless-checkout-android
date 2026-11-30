@@ -176,7 +176,7 @@ class RedirectionCheckoutActivity : AppCompatActivity() {
                     return true
                 }
                 if (isReturnUrl(url.toString())) {
-                    finishWith(STATUS_APPROVED)
+                    finishWith(STATUS_APPROVED, returnUrl = url.toString())
                     return true
                 }
                 if (!isAllowedPage(url)) {
@@ -189,7 +189,7 @@ class RedirectionCheckoutActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 Log.d(TAG, "onPageStarted: $url")
-                if (url != null && isReturnUrl(url)) finishWith(STATUS_APPROVED)
+                if (url != null && isReturnUrl(url)) finishWith(STATUS_APPROVED, returnUrl = url)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
@@ -242,7 +242,7 @@ class RedirectionCheckoutActivity : AppCompatActivity() {
             return
         }
         setIntent(newIntent)
-        finishWith(STATUS_APPROVED)
+        finishWith(STATUS_APPROVED, returnUrl = newIntent.dataString)
     }
 
     override fun onResume() {
@@ -267,12 +267,14 @@ class RedirectionCheckoutActivity : AppCompatActivity() {
         outState.putBoolean(STATE_LEFT, leftForBrowser)
     }
 
-    private fun finishWith(status: String, message: String? = null) {
+    /** [returnUrl] travels back on an approval so the host can read `purse-redirection-data` (SDK-12583 #22). */
+    private fun finishWith(status: String, message: String? = null, returnUrl: String? = null) {
         if (delivered) return
         delivered = true
         val data = Intent()
             .putExtra(RedirectionCheckoutContract.EXTRA_STATUS, status)
             .putExtra(RedirectionCheckoutContract.EXTRA_MESSAGE, message)
+            .putExtra(RedirectionCheckoutContract.EXTRA_RETURN_URL, returnUrl)
         setResult(RESULT_OK, data)
         finish()
     }

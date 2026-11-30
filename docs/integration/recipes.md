@@ -224,7 +224,10 @@ checkout.deleteAllTokens()
 ## 9. Confirm after a redirect: ask your backend
 
 `PaymentOutcome.ReturnedFromRedirect` means the shopper came back, nothing more: a 3-D Secure or PSP
-page's final redirect is built server-side and the app cannot read it. The verdict lives in the
+page's final redirect is built server-side. Its `returnUrl` is the URL the shopper came back on; when
+the platform sent them through the session's return URL, it carries `purse-redirection-data`, the
+signed token (`authorization_status`, `payment_id`) a web return page receives. The SDK does not
+verify that token, so it is a hint to forward, never a verdict to show. The verdict lives in the
 session's transactions, and only **your backend** can read them — with its own merchant credentials.
 The Payment API answers `401` to the client key the app holds. Web works the same way: it concludes
 on `/validate`, the redirection return and the success/failure URLs, and the merchant confirms on its
@@ -234,9 +237,9 @@ server.
 override fun onOutcome(outcome: PaymentOutcome) {
     when (outcome) {
         is PaymentOutcome.Completed -> render(outcome.status)                // SUCCESS or a decline
-        PaymentOutcome.ReturnedFromRedirect -> scope.launch {
+        is PaymentOutcome.ReturnedFromRedirect -> scope.launch {
             showConfirming()
-            when (myBackend.paymentVerdict(orderId)) {                      // your own endpoint
+            when (myBackend.paymentVerdict(orderId, outcome.returnUrl)) {   // your own endpoint; it verifies the token
                 Verdict.PAID -> showSuccess()
                 Verdict.REFUSED -> showFailure()
                 Verdict.PENDING -> showStillProcessing()                     // retry a few times, then let the order page settle it

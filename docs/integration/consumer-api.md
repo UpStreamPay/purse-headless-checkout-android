@@ -525,7 +525,7 @@ What they share:
 ```kotlin
 sealed class PaymentOutcome {
     data class Completed(val result: ValidationResult) : PaymentOutcome()   // status: PaymentStatus, isSuccess
-    data object ReturnedFromRedirect : PaymentOutcome()
+    data class ReturnedFromRedirect(val returnUrl: String? = null) : PaymentOutcome()
     data object Canceled : PaymentOutcome()
     data class Failed(val error: PurseException) : PaymentOutcome()
 }
@@ -534,7 +534,7 @@ sealed class PaymentOutcome {
 | Outcome | Meaning |
 |---|---|
 | `Completed(result)` | `/validate` answered without a redirect. `result.status` is the API's verdict (`PaymentStatus.SUCCESS`, `FAILED`, `ERROR`, `UNCERTAIN`, `WAITING`; `UNKNOWN` for a value this SDK doesn't know, the raw string stays on `result.globalStatus`). A non-`SUCCESS` status is a declined payment, not an error. |
-| `ReturnedFromRedirect` | The shopper came back into the app — **not** that the payment succeeded. Don't render it as either success or failure; ask your backend ([recipe 9](recipes.md#9-confirm-after-a-redirect-ask-your-backend)). |
+| `ReturnedFromRedirect(returnUrl)` | The shopper came back into the app — **not** that the payment succeeded. Don't render it as either success or failure; ask your backend ([recipe 9](recipes.md#9-confirm-after-a-redirect-ask-your-backend)). `returnUrl` is the URL they came back on; when it carries `purse-redirection-data` (the signed token a web return page gets), forward it to your backend: the SDK does not verify it. `null` after process death. |
 | `Canceled` | The shopper backed out (sheet dismissed, approval abandoned, redirect page closed, Klarna declined to authorize). The split is untouched; they may try again. |
 | `Failed(error)` | The attempt produced no payment. `error` is typed: the checkout's own exceptions (`PurseCheckoutException.*`, `PaymentApiException`) as they are, a partner SDK failure as `PartnerUiException` (code `PARTNER_UI_ERROR`, the partner's exception as `cause`). A `ValidateFailed` whose `outcomeUnknown` is `true` must be confirmed from your backend before showing a failure. |
 
@@ -543,7 +543,7 @@ The demo's three-way mapping (`DemoResult.of`) is the shape to copy:
 ```kotlin
 when (outcome) {
     is PaymentOutcome.Completed -> if (outcome.isSuccess) Authorized else Declined(outcome.status)
-    PaymentOutcome.ReturnedFromRedirect -> Unconfirmed        // ask your backend
+    is PaymentOutcome.ReturnedFromRedirect -> Unconfirmed     // ask your backend (outcome.returnUrl)
     PaymentOutcome.Canceled -> BackToMethods
     is PaymentOutcome.Failed -> if (outcome.error is ValidateFailed && outcome.error.outcomeUnknown) Unconfirmed else Failed(outcome.error)
 }
@@ -840,7 +840,7 @@ post-validation step still needs.
 
 ```kotlin
 sealed interface RedirectionCheckoutResult {
-    data object Approved      // shopper returned via the deep link — confirm from your backend
+    data class Approved(val returnUrl: String? = null)   // shopper came back (returnUrl may carry purse-redirection-data) — confirm from your backend
     data object Canceled      // shopper dismissed the Custom Tab/WebView without returning
     data class Failed(val message: String?)
 }

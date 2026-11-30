@@ -163,15 +163,15 @@ abstract class PaymentCoordinator protected constructor(
 
     /**
      * The shopper is back from the redirect WebView. `Approved` only means they came back
-     * ([PaymentOutcome.ReturnedFromRedirect]): a 3-D Secure challenge's final redirect is built
-     * server-side and can land on a URL this client cannot read, so the merchant's backend confirms
-     * the real outcome, never inferred here.
+     * ([PaymentOutcome.ReturnedFromRedirect], with the URL they came back on): a 3-D Secure
+     * challenge's final redirect is built server-side and can land on a URL this client cannot
+     * read, so the merchant's backend confirms the real outcome, never inferred here.
      */
     @InternalPurseApi
     fun onRedirectReturn(result: RedirectionCheckoutResult) {
         submitting = false
         when (result) {
-            RedirectionCheckoutResult.Approved -> listener.onOutcome(PaymentOutcome.ReturnedFromRedirect)
+            is RedirectionCheckoutResult.Approved -> listener.onOutcome(PaymentOutcome.ReturnedFromRedirect(result.returnUrl))
             RedirectionCheckoutResult.Canceled -> {
                 dispatch(PluginEvent.Cancelled)
                 cancel()
