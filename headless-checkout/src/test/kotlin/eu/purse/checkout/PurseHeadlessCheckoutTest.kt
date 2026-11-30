@@ -110,6 +110,8 @@ class PurseHeadlessCheckoutTest {
         checkout.setPrimary(card)
 
         assertFalse(checkout.isPaymentFulfilled.value)
+        // Engaged, but not in amountSplit until its form is valid — web's [] (SDK-12583 #30).
+        assertTrue(checkout.amountSplit.value.isEmpty())
         assertThrows(PurseCheckoutException.ItemNotFulfilled::class.java) {
             runBlocking { checkout.submitPayment() }
         }
@@ -118,6 +120,34 @@ class PurseHeadlessCheckoutTest {
         checkout.setFulfilled(card, true)
 
         assertTrue(checkout.isPaymentFulfilled.value)
+        assertEquals(card.id, checkout.amountSplit.value.single().source.id)
+        assertEquals(0, BigDecimal("4.80").compareTo(checkout.amountSplit.value.single().amount))
+
+        // An invalid form takes it out again; the rest to pay does not move.
+        checkout.setFulfilled(card, false)
+        assertTrue(checkout.amountSplit.value.isEmpty())
+        assertEquals(0, BigDecimal("4.80").compareTo(checkout.remainingAmountToPay.value))
+    }
+
+    @Test
+    fun `an unfulfilled primary leaves applied secondaries in amountSplit`() {
+        val checkout = checkout()
+        val card = checkout.primaryMethods.single { it.method == Method.CreditCard }
+        val giftCard = checkout.secondaryMethods.single()
+        checkout.applySecondary(
+            SecondaryToken(
+                id = "illicado-giftcard-1", partner = giftCard.partner, method = giftCard.method,
+                pan = "9250004781234567890", cvv = "123", name = "gift", balance = BigDecimal("2.00"),
+            ),
+            BigDecimal("2.00"),
+        )
+        checkout.setFulfilled(card, false)
+        checkout.setPrimary(card)
+
+        assertEquals(listOf("illicado-giftcard-1"), checkout.amountSplit.value.map { it.source.id })
+
+        checkout.setFulfilled(card, true)
+        assertEquals(listOf("illicado-giftcard-1", card.id), checkout.amountSplit.value.map { it.source.id })
     }
 
     @Test
@@ -594,7 +624,7 @@ class PurseHeadlessCheckoutTest {
 
         checkout.setPrimaryToken(token)
 
-        assertEquals(token.id, checkout.amountSplit.value.single().source.id)
+        assertTrue("engaged, but out of amountSplit until the CVV is valid", checkout.amountSplit.value.isEmpty())
         assertFalse("the split is covered, but the CVV hasn't been collected", checkout.isPaymentFulfilled.value)
         val refused = assertThrows(PurseCheckoutException.ItemNotFulfilled::class.java) {
             runBlocking { checkout.submitPayment() }
@@ -604,6 +634,7 @@ class PurseHeadlessCheckoutTest {
         // The CVV-only form reports valid (what CardCoordinator does on SecureFields' onFormValid).
         checkout.setFulfilled(token, true)
         assertTrue(checkout.isPaymentFulfilled.value)
+        assertEquals(token.id, checkout.amountSplit.value.single().source.id)
 
         // …and invalid again (the shopper cleared the field, or the form unmounted).
         checkout.setFulfilled(token, false)

@@ -185,7 +185,7 @@ it from a coroutine scope; there is no callback-based equivalent.
 | `paymentMethods` | `StateFlow<List<PaymentItem>>` | Any time the split changes — each item's `disabled` state is recomputed against the new `remainingAmountToPay`. While `submitPayment` is in flight every otherwise-selectable item (here, on `paymentTokens` and on `savedSecondaryTokens`) reads `DisabledState.Submitting`, lifted when it returns. |
 | `remainingAmountToPay` | `StateFlow<BigDecimal>` | After `setPrimary`, `applySecondary`, or `removeSecondary`. |
 | `isPaymentFulfilled` | `StateFlow<Boolean>` | Same triggers as above, plus every `setFulfilled` — `true` once the split covers the full amount **and** every item in it whose plugin collects a form reports that form complete and valid (see [§6](#form-completeness-gates-the-payment)). |
-| `amountSplit` | `StateFlow<List<PaymentSplit>>` | Same triggers — the current list of `(amount, source)` slices that `submitPayment` will send. |
+| `amountSplit` | `StateFlow<List<PaymentSplit>>` | Same triggers, plus form validity — the current list of `(amount, source)` slices that `submitPayment` will send. A primary whose form is not valid yet (an empty card form, a saved card waiting for its CVV) is left out until it is, as on web — the slices then sum to less than the order while `remainingAmountToPay` still shows what that primary will cover. |
 
 Typical wiring in an Activity/Fragment:
 

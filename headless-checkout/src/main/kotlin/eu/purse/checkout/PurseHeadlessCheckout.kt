@@ -281,6 +281,14 @@ class PurseHeadlessCheckout private constructor(
     private val _isPaymentFulfilled = MutableStateFlow(splitter.fulfilled)
     val isPaymentFulfilled: StateFlow<Boolean> = _isPaymentFulfilled.asStateFlow()
 
+    /**
+     * The slices [submitPayment] would send. A primary whose form is not complete and valid yet
+     * (a mounted card form still empty, a CVV-gated saved card — see [setFulfilled]) is engaged but
+     * **not** listed: it joins the list as soon as its form is valid. Web reaches the same `[]` by
+     * refusing the engagement itself (`ELEMENT_NOT_FULFILLED`); natively `setPrimary` stays allowed
+     * before input (SDK-12583 #30). Meanwhile the slices can sum to less than the order:
+     * [remainingAmountToPay] still reads what that primary will cover.
+     */
     private val _amountSplit = MutableStateFlow(splitter.splits)
     val amountSplit: StateFlow<List<PaymentSplit>> = _amountSplit.asStateFlow()
 
@@ -1715,6 +1723,12 @@ class PurseHeadlessCheckout private constructor(
         throw PurseCheckoutException.NoPluginRegistered(PartnerArtifacts.missingPluginMessage(unserved.partner, unserved.method))
     }
 
+    /** [PursePaymentSplitter.splits] minus a primary whose form is not fulfilled yet — see [amountSplit]. */
+    private fun publishedSplits(): List<PaymentSplit> {
+        val pendingPrimary = splitter.primaryMethod?.id?.takeIf { fulfilledByMethod[it] == false }
+        return splitter.splits.filterNot { it.source.id == pendingPrimary }
+    }
+
     /** The first item in the current split that reports its form unfulfilled, if any. */
     private fun unfulfilledItemId(): String? =
         splitter.splits.map { it.source.id }.firstOrNull { fulfilledByMethod[it] == false }
@@ -1738,7 +1752,7 @@ class PurseHeadlessCheckout private constructor(
             )
         }
         _isPaymentFulfilled.value = fulfilled
-        _amountSplit.value = splitter.splits
+        _amountSplit.value = publishedSplits()
         _paymentMethods.value = visibleMethods()
         _paymentTokens.value = visibleTokens()
         _savedSecondaryTokens.value = visibleSavedSecondaryTokens()
