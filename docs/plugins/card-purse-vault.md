@@ -80,7 +80,11 @@ sequenceDiagram
         Co-->>App: Listener.onRequiresAction()
         Co->>Rd: launch (in-app WebView)
         Rd-->>Co: Approved / Canceled / Failed
-        Co-->>App: onOutcome(ReturnedFromRedirect) — confirm from your backend
+        Co-->>App: onOutcome(ReturnedFromRedirect(returnUrl)) — confirm from your backend
+    else Purse confirmation page (/client-sessions/{id}/redirection)
+        Co->>Rd: launch (in-app WebView)
+        Rd-->>Co: back
+        Co-->>App: onOutcome(Completed(result)) — /validate's answer
     else no redirect
         Co-->>App: onOutcome(Completed(result))
     end

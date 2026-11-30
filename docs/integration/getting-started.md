@@ -172,7 +172,8 @@ override fun onOutcome(outcome: PaymentOutcome) = when (outcome) {
 }
 ```
 
-- `Completed` — `/validate` answered directly. `status` is the API's verdict: `PaymentStatus.SUCCESS`
+- `Completed` — `/validate` answered directly, or through Purse's own confirmation page, which the
+  SDK follows (as web does) before reporting that answer. `status` is the API's verdict: `PaymentStatus.SUCCESS`
   is a payment, anything else a declined payment.
 - `ReturnedFromRedirect` — the shopper came back from a redirect (3-D Secure, PayPal, a PSP page).
   That is **not** an outcome. `returnUrl` is the URL they came back on, with the platform's signed

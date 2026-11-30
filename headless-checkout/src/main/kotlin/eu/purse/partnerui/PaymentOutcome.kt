@@ -16,7 +16,8 @@ import eu.purse.core.payload.ValidationResult
 sealed class PaymentOutcome {
 
     /**
-     * `/validate` answered without a redirect. [status] is the Payment API's verdict —
+     * `/validate` answered without a redirect, or with a final status and Purse's own confirmation
+     * page, which the SDK follows before reporting this (SDK-12583 #12). [status] is the Payment API's verdict —
      * [PaymentStatus.SUCCESS] is a payment, anything else a refusal or an error the API reported.
      */
     data class Completed(val result: ValidationResult) : PaymentOutcome() {
