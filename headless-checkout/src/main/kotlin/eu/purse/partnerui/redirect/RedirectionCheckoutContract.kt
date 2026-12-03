@@ -1,6 +1,6 @@
 // Web: none
 // Same: —
-// Differs: `ActivityResultContract` for the redirect Activity: Approved / Canceled / Failed.
+// Differs: `ActivityResultContract` for the redirect Activity: Approved (with the return URL) / Canceled / Failed.
 package eu.purse.partnerui.redirect
 
 import android.content.Context
@@ -13,8 +13,12 @@ import androidx.activity.result.contract.ActivityResultContract
  * not proof the payment succeeded.
  */
 sealed interface RedirectionCheckoutResult {
-    /** The shopper returned via the deep link — confirm from your backend to learn the real outcome. */
-    data object Approved : RedirectionCheckoutResult
+    /**
+     * The shopper came back — confirm from your backend to learn the real outcome. [returnUrl] is the
+     * URL that closed the redirect (the session's return URL, this app's deep link, or the page
+     * carrying `purse-redirection-data`), `null` when the redirect was cut short by process death.
+     */
+    data class Approved(val returnUrl: String? = null) : RedirectionCheckoutResult
 
     /** The shopper dismissed the Custom Tab / WebView without returning via the deep link. */
     data object Canceled : RedirectionCheckoutResult
@@ -53,7 +57,8 @@ class RedirectionCheckoutContract : ActivityResultContract<RedirectAction, Redir
 
     override fun parseResult(resultCode: Int, intent: Intent?): RedirectionCheckoutResult =
         when (intent?.getStringExtra(EXTRA_STATUS)) {
-            RedirectionCheckoutActivity.STATUS_APPROVED -> RedirectionCheckoutResult.Approved
+            RedirectionCheckoutActivity.STATUS_APPROVED ->
+                RedirectionCheckoutResult.Approved(intent.getStringExtra(EXTRA_RETURN_URL))
             RedirectionCheckoutActivity.STATUS_FAILED ->
                 RedirectionCheckoutResult.Failed(intent.getStringExtra(EXTRA_MESSAGE))
             else -> RedirectionCheckoutResult.Canceled
@@ -67,6 +72,7 @@ class RedirectionCheckoutContract : ActivityResultContract<RedirectAction, Redir
         const val EXTRA_HTML = "eu.purse.partnerui.redirect.HTML"
         const val EXTRA_STATUS = "eu.purse.partnerui.redirect.STATUS"
         const val EXTRA_MESSAGE = "eu.purse.partnerui.redirect.MESSAGE"
+        const val EXTRA_RETURN_URL = "eu.purse.partnerui.redirect.RETURN_URL"
         const val TYPE_GET = "get"
         const val TYPE_POST_FORM = "post_form"
         const val TYPE_POST_HTML = "post_html"

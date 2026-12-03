@@ -164,6 +164,15 @@ the same session with the client key, get the same `401`, and are deprecated (ne
 them). See [recipe 9](../integration/recipes.md#9-confirm-after-a-redirect-ask-your-backend) and
 [decisions/pain-points-recap.md](../decisions/pain-points-recap.md).
 
+One redirect is an exception: Purse's own confirmation page (`…/client-sessions/{id}/redirection`),
+which `/validate` sends after it has already answered about the payment (a TEST card's `SUCCESS`).
+The coordinator follows it like any redirect, as web does, then reports `/validate`'s answer as
+`PaymentOutcome.Completed` however the page ended — returned, closed, failed to load or never
+opened — when that answer is final (`SUCCESS`, `FAILED`, `ERROR`) (SDK-12583 #12). A pending answer
+ends as `ReturnedFromRedirect` in all those cases, never `Canceled` or `Failed`: the validation is
+spent. A page your `onRedirection` hook took over is yours to conclude. If the host Activity was
+recreated meanwhile, that answer is gone and the return falls back to `ReturnedFromRedirect`.
+
 ### Reading the session's transactions — operations, not payments
 
 `GET /{entity}/sessions/{session}` (read by your backend, as the demo's "Get transactions" does

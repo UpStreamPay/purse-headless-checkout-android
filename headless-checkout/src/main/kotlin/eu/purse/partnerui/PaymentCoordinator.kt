@@ -1,16 +1,19 @@
 // Web: none — web plugins render into the DOM and follow redirects by navigating the page.
 // Same: `/validate` through the checkout, then web's `manageRedirection` on the answer.
 // Differs: Activity-result launchers and an in-app WebView stand in for page navigation; a
-//          returned redirect is reported as "came back", never as the payment outcome.
+//          returned redirect is reported as "came back", never as the payment outcome — except
+//          after the Purse confirmation page, where `/validate` already settled it.
 package eu.purse.partnerui
 
 import android.util.Log
 import eu.purse.core.InternalPurseApi
+import eu.purse.core.payload.PaymentStatus
 import eu.purse.core.payload.ValidationResult
 import eu.purse.partnerui.redirect.RedirectAction
 import eu.purse.partnerui.redirect.RedirectDispatcher
 import eu.purse.partnerui.redirect.RedirectionCheckoutResult
 import eu.purse.partnerui.redirect.RedirectionResolver
+import eu.purse.partnerui.redirect.isPurseConfirmationPage
 import eu.purse.partnerui.redirect.withReturnUrlPrefix
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,12 +45,22 @@ abstract class PaymentCoordinator protected constructor(
      */
     protected var submitting = false
 
+    /**
+     * `/validate`'s answer while the shopper is on the Purse confirmation page (SDK-12583 #12): the
+     * session's one validation is spent, so however the page ends the attempt concludes on it —
+     * see [concludeBehindConfirmation]. Lost with this coordinator (a host Activity recreated
+     * meanwhile): the return then falls back to [PaymentOutcome.ReturnedFromRedirect], which the
+     * merchant confirms from its backend as usual.
+     */
+    private var behindConfirmation: ValidationResult? = null
+
     protected abstract val tag: String
 
     /** Bind [host] for the next payment and clear a previous attempt's state. */
     protected fun attach(host: PluginHost) {
         this.host = host
         submitting = false
+        behindConfirmation = null
     }
 
     /**
@@ -147,14 +160,39 @@ abstract class PaymentCoordinator protected constructor(
             onSettled(result)
             return
         }
+        behindConfirmation = result.takeIf { action.isPurseConfirmationPage() }
         // The merchant's onRedirection hook goes first (web's redirectionHandler); the SDK's WebView
         // opens only when the hook declines.
-        when (val outcome = RedirectDispatcher.dispatch(action, host, launchRedirect)) {
+        val outcome = try {
+            RedirectDispatcher.dispatch(action, host, launchRedirect)
+        } catch (e: Exception) {
+            // The WebView could not open. Behind the confirmation page that changes nothing: the
+            // payment already went through /validate, so never report it as a failed attempt.
+            if (behindConfirmation == null) throw e
+            Log.w(tag, "the confirmation page did not open: ${e.message}")
+            submitting = false
+            concludeBehindConfirmation(returnUrl = null)
+            return
+        }
+        when (outcome) {
             is RedirectDispatcher.Outcome.HookFailed -> {
                 submitting = false
+                behindConfirmation = null
                 fail(outcome.error)
             }
-            else -> {
+            RedirectDispatcher.Outcome.Delegated -> {
+                // The merchant's hook owns the page and its return: nothing comes back here.
+                behindConfirmation = null
+                dispatch(PluginEvent.Redirect)
+                listener.onRequiresAction()
+            }
+            RedirectDispatcher.Outcome.Launched -> {
+                if (launchRedirect == null && behindConfirmation != null) {
+                    // No launcher wired: no page opened and no return will come — conclude now.
+                    submitting = false
+                    concludeBehindConfirmation(returnUrl = null)
+                    return
+                }
                 dispatch(PluginEvent.Redirect)
                 listener.onRequiresAction()
             }
@@ -162,21 +200,52 @@ abstract class PaymentCoordinator protected constructor(
     }
 
     /**
+     * End an attempt whose `/validate` sent the shopper through the Purse confirmation page. A final
+     * answer (`SUCCESS`, `FAILED`, `ERROR`) is the outcome: [PaymentOutcome.Completed]. A pending one
+     * (`WAITING`, `UNCERTAIN`, unknown) is still a payment in flight, never a cancel or a failure —
+     * the validation is spent — so it ends as [PaymentOutcome.ReturnedFromRedirect], confirmed from
+     * the merchant's backend.
+     */
+    private fun concludeBehindConfirmation(returnUrl: String?) {
+        val answer = behindConfirmation ?: return
+        behindConfirmation = null
+        listener.onOutcome(
+            if (answer.status in FINAL_STATUSES) PaymentOutcome.Completed(answer) else PaymentOutcome.ReturnedFromRedirect(returnUrl),
+        )
+    }
+
+    /**
      * The shopper is back from the redirect WebView. `Approved` only means they came back
-     * ([PaymentOutcome.ReturnedFromRedirect]): a 3-D Secure challenge's final redirect is built
-     * server-side and can land on a URL this client cannot read, so the merchant's backend confirms
-     * the real outcome, never inferred here.
+     * ([PaymentOutcome.ReturnedFromRedirect], with the URL they came back on): a 3-D Secure
+     * challenge's final redirect is built server-side and can land on a URL this client cannot
+     * read, so the merchant's backend confirms the real outcome, never inferred here.
+     *
+     * The exception is the Purse confirmation page (SDK-12583 #12): `/validate` had already
+     * answered before it, so however the page ended — returned, closed or failed to load, none of
+     * which changes the payment — the attempt concludes on that answer ([concludeBehindConfirmation]):
+     * [PaymentOutcome.Completed] when it is final, [PaymentOutcome.ReturnedFromRedirect] when it is
+     * still pending. Not when the SDK did not open the page itself (the merchant's `onRedirection`
+     * hook took it).
      */
     @InternalPurseApi
     fun onRedirectReturn(result: RedirectionCheckoutResult) {
         submitting = false
+        if (behindConfirmation != null) {
+            concludeBehindConfirmation((result as? RedirectionCheckoutResult.Approved)?.returnUrl)
+            return
+        }
         when (result) {
-            RedirectionCheckoutResult.Approved -> listener.onOutcome(PaymentOutcome.ReturnedFromRedirect)
+            is RedirectionCheckoutResult.Approved -> listener.onOutcome(PaymentOutcome.ReturnedFromRedirect(result.returnUrl))
             RedirectionCheckoutResult.Canceled -> {
                 dispatch(PluginEvent.Cancelled)
                 cancel()
             }
             is RedirectionCheckoutResult.Failed -> fail(result.message)
         }
+    }
+
+    private companion object {
+        /** `/validate` statuses that settle the payment; anything else is still pending. */
+        val FINAL_STATUSES = setOf(PaymentStatus.SUCCESS, PaymentStatus.FAILED, PaymentStatus.ERROR)
     }
 }

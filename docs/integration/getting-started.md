@@ -166,16 +166,19 @@ redirection methods creation runs a `POST /init`.
 ```kotlin
 override fun onOutcome(outcome: PaymentOutcome) = when (outcome) {
     is PaymentOutcome.Completed -> if (outcome.isSuccess) showSuccess() else showDeclined(outcome.status)
-    PaymentOutcome.ReturnedFromRedirect -> confirmWithBackend()          // below
+    is PaymentOutcome.ReturnedFromRedirect -> confirmWithBackend(outcome.returnUrl)   // below
     PaymentOutcome.Canceled -> Unit                                      // the shopper backed out, nothing changed
     is PaymentOutcome.Failed -> showError(outcome.error)                 // a PurseException with a stable code
 }
 ```
 
-- `Completed` — `/validate` answered directly. `status` is the API's verdict: `PaymentStatus.SUCCESS`
+- `Completed` — `/validate` answered directly, or through Purse's own confirmation page, which the
+  SDK follows (as web does) before reporting that answer. `status` is the API's verdict: `PaymentStatus.SUCCESS`
   is a payment, anything else a declined payment.
 - `ReturnedFromRedirect` — the shopper came back from a redirect (3-D Secure, PayPal, a PSP page).
-  That is **not** an outcome. Ask your backend: it reads the session with its merchant credentials,
+  That is **not** an outcome. `returnUrl` is the URL they came back on, with the platform's signed
+  `purse-redirection-data` token when it sent them through the session's return URL — the SDK does not
+  verify it, so pass it to your backend. Ask your backend: it reads the session with its merchant credentials,
   which the app cannot (the Payment API answers `401` to the client key). See
   [recipe 9](recipes.md#9-confirm-after-a-redirect-ask-your-backend). `paymentStatus()` /
   `awaitPaymentOutcome()` are deprecated for that reason.
@@ -188,8 +191,12 @@ shopper on the screen with a message; the method is disabled on `paymentMethods`
 ```kotlin
 val giftCard = checkout.secondaryMethods.first()
 val token = withContext(Dispatchers.IO) { checkout.getSecondaryToken(giftCard, pan, cvv) }   // reads the balance
-checkout.applySecondary(token)                       // draws it into the split; remainingAmountToPay moves
+checkout.applySecondary(token, BigDecimal("10.00"))  // draws 10.00 into the split; remainingAmountToPay moves
 ```
+
+The amount is required for a splittable gift card (`token.takePolicy == SecondaryTakePolicy.NONE`):
+without it `applySecondary` throws `InvalidTake` with `INVALID_TAKE_AMOUNT`, as on web. A
+non-splittable card (`MAX`, loyalty) always takes the most it can cover and ignores the amount.
 
 When gift cards cover the whole amount, `isPaymentFulfilled` is `true` with no primary and
 `checkout.submitPayment()` sends them alone.

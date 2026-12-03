@@ -87,6 +87,7 @@ if (cardMethod.canBeRegistered) {                           // save_token_mode P
     checkout.register(cardMethod, registered = true, name = "holiday card")
     // throws WalletOperationFailed(INVALID_TOKEN_NAME / TOKEN_NAME_EXISTS)
 }
+// On a method that can't be registered, register() is ignored with a warning, as on web.
 ```
 
 ## 4. Google Pay and PayPal
@@ -142,10 +143,22 @@ val giftCard = checkout.secondaryMethods.single { it.partner == Partner.Illicado
 val rules = checkout.secondaryConfig(giftCard)                 // requiresCvv(pan), validatePan, validateCvv
 
 val token = withContext(Dispatchers.IO) { checkout.getSecondaryToken(giftCard, pan, cvv) }   // /init, split untouched
-checkout.applySecondary(token)                                  // as much as the order needs…
-checkout.applySecondary(token, BigDecimal("2.00"))              // …or a capped slice (splittable cards only)
+checkout.applySecondary(token, BigDecimal("2.00"))              // a splittable card takes the slice you ask for
+checkout.applySecondary(token, wholeTake(token))                // as much as the card can cover (below)
+
+// Balance, the method's maximum, and what is left to pay counting the card's own slice (re-applying replaces it).
+fun wholeTake(card: SecondaryToken): BigDecimal {
+    val ownSlice = checkout.amountSplit.value.firstOrNull { it.source.id == card.id }?.amount ?: BigDecimal.ZERO
+    return listOfNotNull(card.balance, card.limit, checkout.remainingAmountToPay.value + ownSlice).min()
+}
+fun wholeTake(saved: SavedSecondaryToken) =
+    wholeTake((checkout.savedSecondaryTokens.value.firstOrNull { it.id == saved.id } ?: saved).asSecondaryToken())
 checkout.removeSecondary(token)
 ```
+
+The amount is required on a splittable card (`SecondaryTakePolicy.NONE`): without it
+`applySecondary` throws `INVALID_TAKE_AMOUNT`, as on web. A non-splittable card (`MAX`) takes the most
+it can cover and ignores it. Mind the method's maximum too (`token.limit`, `MAX_AMOUNT_REACHED`).
 
 `remainingAmountToPay` and `amountSplit` follow every change. Gift cards covering everything make
 the payment fulfilled with no primary.
@@ -164,7 +177,7 @@ saved.forEach { card ->
     SavedGiftCardRow(
         balance = card.balance.takeIf { card.balanceResolved },   // null → "checking…"
         unavailable = card.disabled != null,
-        onUse = { checkout.applySecondary(card) },
+        onUse = { checkout.applySecondary(card, wholeTake(card)) },
         onRemove = { checkout.removeSecondary(card) },
     )
 }
@@ -211,7 +224,10 @@ checkout.deleteAllTokens()
 ## 9. Confirm after a redirect: ask your backend
 
 `PaymentOutcome.ReturnedFromRedirect` means the shopper came back, nothing more: a 3-D Secure or PSP
-page's final redirect is built server-side and the app cannot read it. The verdict lives in the
+page's final redirect is built server-side. Its `returnUrl` is the URL the shopper came back on; when
+the platform sent them through the session's return URL, it carries `purse-redirection-data`, the
+signed token (`authorization_status`, `payment_id`) a web return page receives. The SDK does not
+verify that token, so it is a hint to forward, never a verdict to show. The verdict lives in the
 session's transactions, and only **your backend** can read them — with its own merchant credentials.
 The Payment API answers `401` to the client key the app holds. Web works the same way: it concludes
 on `/validate`, the redirection return and the success/failure URLs, and the merchant confirms on its
@@ -221,9 +237,9 @@ server.
 override fun onOutcome(outcome: PaymentOutcome) {
     when (outcome) {
         is PaymentOutcome.Completed -> render(outcome.status)                // SUCCESS or a decline
-        PaymentOutcome.ReturnedFromRedirect -> scope.launch {
+        is PaymentOutcome.ReturnedFromRedirect -> scope.launch {
             showConfirming()
-            when (myBackend.paymentVerdict(orderId)) {                      // your own endpoint
+            when (myBackend.paymentVerdict(orderId, outcome.returnUrl)) {   // your own endpoint; it verifies the token
                 Verdict.PAID -> showSuccess()
                 Verdict.REFUSED -> showFailure()
                 Verdict.PENDING -> showStillProcessing()                     // retry a few times, then let the order page settle it
@@ -351,8 +367,8 @@ no plugin registered for klarna/installments — add the `eu.purse:headless-chec
 ```
 
 The same line is logged at `PurseHeadlessCheckout.init` (tag `PurseHeadlessCheckout`, level W), and
-`submitPayment` throws `PurseCheckoutException.NoPluginRegistered`. Building the element (or that
-submit) also disables the method with `PARTNER_UI_FATAL_ERROR` for the rest of the session, as web
+`setPrimary` throws `PurseCheckoutException.MethodDisabled` (`METHOD_DISABLED`, the message in
+`disabled`). Building the element (or that `setPrimary`) also disables the method with `PARTNER_UI_FATAL_ERROR` for the rest of the session, as web
 does; the same happens to a method whose `configurations.template` no plugin serves outside
 redirection mode. Add the dependency, or hide the method in this build with `init(disabledMethods = setOf(MethodKey(partner, method)))`.
 
@@ -440,6 +456,12 @@ class CheckoutViewModel(private val handle: SavedStateHandle) : ViewModel() {
 What comes back: the session, the primary selection, the applied gift cards and their slices, the
 save decisions, and what the native steps collected. What does not: a card form's input (never
 saved, by design) and `hooks` / `options` (they hold code — pass the same ones to `restore`).
+
+**The shopper types the card again.** Secure fields keep the card number and CVV out of the app's
+memory and storage, so nothing of them survives the process; keeping a vault token across process
+death is out of scope. The restored card form is empty, its item reads unfulfilled until it is
+filled again, and the rest of the checkout (selection, gift cards, save decision) is intact. Tell
+the shopper, e.g. "Please enter your card details again". Web behaves the same after a page reload.
 
 If a submit had already left the device, the restored `sessionState` is `SUBMITTED` and
 `submitPayment` refuses: confirm the outcome from your backend (recipe 9) instead of

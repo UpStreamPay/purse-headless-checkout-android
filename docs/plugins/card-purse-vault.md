@@ -80,7 +80,11 @@ sequenceDiagram
         Co-->>App: Listener.onRequiresAction()
         Co->>Rd: launch (in-app WebView)
         Rd-->>Co: Approved / Canceled / Failed
-        Co-->>App: onOutcome(ReturnedFromRedirect) — confirm from your backend
+        Co-->>App: onOutcome(ReturnedFromRedirect(returnUrl)) — confirm from your backend
+    else Purse confirmation page (/client-sessions/{id}/redirection)
+        Co->>Rd: launch (in-app WebView)
+        Rd-->>Co: back
+        Co-->>App: onOutcome(Completed(result)) — /validate's answer
     else no redirect
         Co-->>App: onOutcome(Completed(result))
     end
@@ -116,6 +120,11 @@ sequenceDiagram
 4. **`submit()` on an invalid form is a no-op, never an error.** SecureFields is already showing its
    own per-field errors; the coordinator just logs, re-reports `onReady(false)` so a host that let its
    button through corrects itself, and returns. An unfilled form is not a failed payment.
+   **A second `submit()` while one is in flight is absorbed silently too**, on every coordinator
+   (card, redirection, Google Pay, Klarna, PayPal), as web's surfaces do: one attempt reports one
+   outcome, so the double tap gets none. Disable the Pay button between `submit()` and the outcome if
+   you want it to look busy. Only the low-level `checkout.submitPayment()` throws `SubmitBlocked`
+   (`SUBMIT_BLOCKED`) on a second call (SDK-12583 #38).
 5. **`validateUi` is the last line of defence**: no collected vault token means the form was never
    successfully submitted, so `PaymentValidator` raises `ValidateFailed` before `preValidation` can
    build a payload — its message names the missing step (`CardCoordinator.submit()`), the usual cause
