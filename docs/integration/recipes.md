@@ -289,8 +289,9 @@ Self-submitting flows (a wallet approval) skip `onBeforeValidate`. When you take
 (`true`), the payment element ends the attempt at once on `/validate`'s answer, as web's submit does:
 `PaymentOutcome.Completed` when it is final, `ReturnedFromRedirect` with a `null` `returnUrl` while it
 is pending (`WAITING`, `UNCERTAIN`) — never `Canceled` or `Failed`. iOS reports the same. That
-outcome arrives as the shopper **leaves** for your page, not when they come back: wait for your page
-to return before asking your backend (recipe 9), or it will still read the payment as pending.
+outcome arrives as soon as your hook returns `true`, not when the shopper comes back from your page:
+wait for your page to return before asking your backend (recipe 9), or it will still read the payment
+as pending.
 
 ## 11. Events and monitoring
 
