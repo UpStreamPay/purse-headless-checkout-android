@@ -19,6 +19,8 @@ internal class External3DS(
     val fingerprint: Fingerprint? = null,
     /** Web's `get3DSRedirection`: a step after a SUCCESS `/validate`, before its redirection. */
     val challenge: Challenge? = null,
+    /** Web's `skipInit: false`: the vault card's `/init` before anything else (Cybersource). */
+    val needsInit: Boolean = false,
 )
 
 /**
@@ -56,6 +58,7 @@ internal object External3DSRegistry {
         "centralpay" to External3DS(fingerprint = Fingerprints.centralpay),
         "worldpay" to External3DS(fingerprint = Fingerprints.worldpay),
         "axepta" to External3DS(challenge = AxeptaChallenge),
+        "cybersource" to External3DS(fingerprint = Fingerprints.cybersource, challenge = CybersourceChallenge, needsInit = true),
     ) + LyraChallenge.endpoints.keys.associateWith { External3DS(challenge = LyraChallenge.challengeFor(it)) }
 
     /** The PSP's 3DS step for [partnerWireValue], or `null` when its vault card has none. */
@@ -106,6 +109,20 @@ internal object Fingerprints {
     val worldpay = Fingerprint { init, runner ->
         val request = methodCollection(init) ?: return@Fingerprint null
         val outcome = runner?.collectInHiddenFrame(request) { cardinalMessage(it.data)?.optString("SessionId")?.ifEmpty { null } }
+        (outcome as? HiddenFrameOutcome.Accepted)?.value
+    }
+
+    /**
+     * Web's `cybersourceExternal3DS.preValidate`: Cardinal's device-data collection; a successful
+     * `profile.completed` message gives the session — its `SessionId`, or `profile.completed`.
+     */
+    val cybersource = Fingerprint { init, runner ->
+        val request = methodCollection(init) ?: return@Fingerprint null
+        val outcome = runner?.collectInHiddenFrame(request) { message ->
+            cardinalMessage(message.data)
+                ?.takeIf { it.optString("MessageType") == "profile.completed" && it.optBoolean("Status") }
+                ?.let { it.optString("SessionId").ifEmpty { "profile.completed" } }
+        }
         (outcome as? HiddenFrameOutcome.Accepted)?.value
     }
 

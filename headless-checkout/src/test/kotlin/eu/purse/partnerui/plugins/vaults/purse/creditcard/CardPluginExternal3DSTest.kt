@@ -245,4 +245,65 @@ class CardPluginExternal3DSTest {
             assertTrue(api.requests.none { it.path.endsWith("/validate") })
         }
     }
+
+    private val cardinalDdc = """{"step_id": 7, "plugin_result": {"logs": {
+          "redirection_url": "https://centinelapistag.cardinalcommerce.com/V1/Cruise/Collect",
+          "redirection_json": "{\"JWT\":\"ddc-jwt\"}"}}}"""
+
+    private val profileCompleted = FrameMessage(
+        "https://centinelapistag.cardinalcommerce.com",
+        """{"MessageType":"profile.completed","SessionId":"0_cs","Status":true}""",
+    )
+
+    @Test
+    fun `cybersource sends init, then 3ds init, and validates on the 3ds init step with Cardinal's SessionId`() = runBlocking {
+        FakePaymentApi().use { api ->
+            api.respond("init", """{"step_id": 3, "status": {"state": "SUCCESS"}}""")
+            api.respond("3ds/init", cardinalDdc)
+
+            val item = prevalidate(context(api, "cybersource", FakeRunner(profileCompleted)))
+
+            val paths = api.requests.map { it.path.substringAfter("/sessions/s-1/") }
+            assertEquals("web's skipInit: false, then preValidate", listOf("init", "3ds/init"), paths)
+            val init = api.requests.first().json
+            assertEquals("purse", init.getJSONObject("payment_data").getString("vault_vendor"))
+            assertFalse("the init carries no card", init.getJSONObject("payment_data").has("vault_vendor_token_id"))
+            assertEquals("ua", init.getJSONObject("partner_data").getJSONObject("browser").getString("user_agent"))
+            assertFalse("web's /3ds/init names no step", api.requests[1].json.has("step_id"))
+            assertEquals("a step that is not /3ds/init's answers 412", 7, item.getInt("step_id"))
+            assertEquals("0_cs", item.getJSONObject("partner_data").getString("session"))
+            assertFalse(item.getJSONObject("payment_data").has("vault_vendor_token_id"))
+        }
+    }
+
+    @Test
+    fun `a cybersource Cardinal message other than a successful profile completion is not the session`() = runBlocking {
+        FakePaymentApi().use { api ->
+            api.respond("init", """{"step_id": 3}""")
+            api.respond("3ds/init", cardinalDdc)
+            val failed =
+                FrameMessage("https://centinelapistag.cardinalcommerce.com", """{"MessageType":"profile.completed","Status":false}""")
+
+            val item = prevalidate(context(api, "cybersource", FakeRunner(failed)))
+
+            assertTrue(item.getJSONObject("partner_data").isNull("session"))
+        }
+    }
+
+    @Test
+    fun `cybersource keeps its init under Purse 3DS, and a saved card without CVV still gets it`() = runBlocking {
+        FakePaymentApi().use { api ->
+            api.respond("init", """{"step_id": 3}""")
+
+            val purse3ds = prevalidate(context(api, "cybersource", FakeRunner(), vendor = "NETCETERA"))
+            assertEquals(3, purse3ds.getInt("step_id"))
+            assertEquals("vft-1", purse3ds.getJSONObject("payment_data").getString("vault_vendor_token_id"))
+
+            val noCvv = context(api, "cybersource", FakeRunner(), token = PayToken(value = "tok-9", requiresCvv = false))
+                .let { it.copy(collected = it.collected - CardPlugin.COLLECTED_TOKEN) }
+            assertEquals(3, prevalidate(noCvv).getInt("step_id"))
+            assertEquals("tok-9", api.requests.last().json.getJSONObject("payment_data").getString("token"))
+            assertTrue("no vault token, no 3ds init", api.requests.none { it.path.endsWith("/3ds/init") })
+        }
+    }
 }

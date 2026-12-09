@@ -50,6 +50,11 @@ internal sealed interface ThreeDSChallenge {
         AXEPTA {
             override fun ends(message: FrameMessage) = AxeptaChallenge.threeDSResponse(message.data) != null
         },
+
+        /** Web's cybersource `matchChallengeEnd`. */
+        CYBERSOURCE {
+            override fun ends(message: FrameMessage) = CybersourceChallenge.ends(message)
+        },
         ;
 
         abstract fun ends(message: FrameMessage): Boolean
