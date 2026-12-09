@@ -16,6 +16,7 @@ import eu.purse.partnerui.redirect.RedirectionCheckoutResult
 import eu.purse.partnerui.redirect.RedirectionResolver
 import eu.purse.partnerui.redirect.isPurseConfirmationPage
 import eu.purse.partnerui.redirect.withReturnUrlPrefix
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -134,6 +135,8 @@ abstract class PaymentCoordinator protected constructor(
             try {
                 val result = withContext(Dispatchers.IO) { host.submitPayment() }
                 resolveOutcome(result, host)
+            } catch (e: CancellationException) {
+                throw e // the host scope is gone: nobody is left to tell
             } catch (e: Exception) {
                 onSubmitFailed(e)
             }
@@ -181,16 +184,17 @@ abstract class PaymentCoordinator protected constructor(
                 // already answered, so the session is spent: a Failed would invite a retry the
                 // checkout refuses (SubmitBlocked). Like web, which logs the handler's throw and
                 // still resolves on the answer, the attempt concludes on it (SDK-12826).
+                // The guard stays up until the next attach(): a later tap would only be refused.
                 Log.w(tag, "the onRedirection hook threw: ${outcome.error.message}")
-                submitting = false
                 behindConfirmation = null
                 listener.onOutcome(concludedOn(result, returnUrl = null))
             }
             RedirectDispatcher.Outcome.Delegated -> {
                 // The merchant's hook owns the page and its return: nothing comes back here. Like
                 // web, whose submit resolves on /validate's answer without waiting for its
-                // redirectionHandler, the attempt concludes now on that answer (SDK-12826).
-                submitting = false
+                // redirectionHandler, the attempt concludes now on that answer (SDK-12826). The
+                // guard stays up until the next attach(): the session is spent, a later tap would
+                // only be refused (SubmitBlocked), so it is absorbed as before.
                 behindConfirmation = null
                 dispatch(PluginEvent.Redirect)
                 listener.onRequiresAction()

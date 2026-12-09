@@ -10,9 +10,10 @@ import eu.purse.partnerui.redirect.RedirectAction
  * Merchant lifecycle hooks around the "create payment" pipeline — the Kotlin analog of web's
  * `PurseHeadlessCheckoutHooks` (`types/api/session.ts`). Pass to [PurseHeadlessCheckout.init].
  *
- * A hook that throws never corrupts the checkout: the failure is reported (as a typed
- * [PurseCheckoutException.HookFailed] where the caller can see it, and as a monitoring event
- * everywhere), the split and collected data are left untouched, and the checkout stays submittable.
+ * A hook that throws never corrupts the checkout: the failure is reported as a monitoring event,
+ * and the split and collected data are left untouched. A throwing `onBeforeValidate` also surfaces
+ * as a typed [PurseCheckoutException.HookFailed] and the checkout stays submittable; a throwing
+ * `onRedirection` comes after `/validate` answered, so the attempt ends on that answer instead.
  */
 class PurseCheckoutHooks(
     /**

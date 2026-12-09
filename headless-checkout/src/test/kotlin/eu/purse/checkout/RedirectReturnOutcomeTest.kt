@@ -9,8 +9,11 @@ import eu.purse.partnerui.PaymentElementListener
 import eu.purse.partnerui.PaymentOutcome
 import eu.purse.partnerui.PluginHost
 import eu.purse.partnerui.redirect.RedirectAction
+import eu.purse.partnerui.redirect.RedirectDispatcher
 import eu.purse.partnerui.redirect.RedirectionCheckoutResult
+import eu.purse.partnerui.redirect.RedirectionDelegate
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +51,17 @@ class RedirectReturnOutcomeTest {
 
         fun pay(host: PluginHost) {
             attach(host)
+            submitting = true // as every coordinator's submit() does
             capture(host)
+        }
+
+        /** A second tap on the same attempt: `true` when it went through to `/validate`. */
+        fun tapAgain(): Boolean {
+            val bound = host ?: return false
+            if (submitting) return false
+            submitting = true
+            capture(bound)
+            return true
         }
     }
 
@@ -238,6 +251,31 @@ class RedirectReturnOutcomeTest {
         ValidateGuard.reset()
         val confirmed = payUntilRedirect(validate("SUCCESS", confirmationPage), hooks = throwing, untilOutcome = true)
         assertTrue("a settled payment is never reported as failed", (confirmed.outcomes.single() as PaymentOutcome.Completed).isSuccess)
+    }
+
+    @Test
+    fun `a second tap after a delegated or failed hook is absorbed, never a refused submit`() {
+        val delegatedRun = delegated(validate("WAITING", challengePage))
+        assertEquals("the spent session keeps the guard up", false, delegatedRun.coordinator.tapAgain())
+
+        ValidateGuard.reset()
+        val threw = payUntilRedirect(
+            validate("WAITING", challengePage),
+            hooks = PurseCheckoutHooks(onRedirection = { error("no browser available") }),
+            untilOutcome = true,
+        )
+        assertEquals(false, threw.coordinator.tapAgain())
+        assertEquals(1, threw.outcomes.size)
+    }
+
+    @Test
+    fun `a cancelled hook is not a failed hook`() {
+        val cancelled = object : RedirectionDelegate {
+            override suspend fun delegateRedirection(action: RedirectAction): Boolean = throw CancellationException("host scope gone")
+        }
+        val thrown =
+            runCatching { runBlocking { RedirectDispatcher.dispatch(RedirectAction.Get(challengePage), cancelled, launch = null) } }
+        assertTrue("rethrown, never Outcome.HookFailed", thrown.exceptionOrNull() is CancellationException)
     }
 
     @Test

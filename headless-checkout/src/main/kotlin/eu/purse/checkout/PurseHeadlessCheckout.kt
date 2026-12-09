@@ -74,6 +74,7 @@ import eu.purse.partnerui.redirect.RedirectAction
 import java.math.BigDecimal
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1564,13 +1565,15 @@ class PurseHeadlessCheckout private constructor(
      * The merchant's [PurseCheckoutHooks.onRedirection] hook, as every coordinator host sees it
      * (`RedirectionDelegate`). No hook → `false` (the SDK opens its WebView). A throwing hook is
      * reported as `HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR` and rethrown typed, so the coordinator opens
-     * nothing and surfaces the failure without the checkout's own state having moved — web runs its
+     * nothing and ends the attempt on `/validate`'s answer (SDK-12826) — web runs its
      * `redirectionHandler` inside `postValidation`, hence `POST_VALIDATE_FAILED`.
      */
     private suspend fun delegateRedirection(action: RedirectAction): Boolean {
         val hook = hooks?.onRedirection ?: return false
         return try {
             hook(action)
+        } catch (e: CancellationException) {
+            throw e // a cancelled scope is not a failed hook
         } catch (e: Exception) {
             bus.post(
                 CheckoutEventCode.HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR,

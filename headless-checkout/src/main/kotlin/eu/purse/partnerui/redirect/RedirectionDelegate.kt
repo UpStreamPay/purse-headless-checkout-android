@@ -4,6 +4,7 @@
 package eu.purse.partnerui.redirect
 
 import eu.purse.core.InternalPurseApi
+import kotlinx.coroutines.CancellationException
 
 /**
  * The merchant's chance to take a redirect over — the seam through which `:headless-checkout`
@@ -64,6 +65,8 @@ internal object RedirectDispatcher {
     ): Outcome {
         val handled = try {
             delegate.delegateRedirection(action)
+        } catch (e: CancellationException) {
+            throw e // a cancelled scope is not a failed hook
         } catch (e: Exception) {
             return Outcome.HookFailed(e)
         }
