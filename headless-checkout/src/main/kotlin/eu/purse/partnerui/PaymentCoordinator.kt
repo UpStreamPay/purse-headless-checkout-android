@@ -2,7 +2,8 @@
 // Same: `/validate` through the checkout, then web's `manageRedirection` on the answer.
 // Differs: Activity-result launchers and an in-app WebView stand in for page navigation; a
 //          returned redirect is reported as "came back", never as the payment outcome — except
-//          after the Purse confirmation page, where `/validate` already settled it.
+//          after the Purse confirmation page, where `/validate` already settled it, and on a
+//          redirect the merchant's hook took over, which concludes at once like web's submit.
 package eu.purse.partnerui
 
 import android.util.Log
