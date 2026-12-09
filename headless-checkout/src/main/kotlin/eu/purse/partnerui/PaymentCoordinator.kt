@@ -181,10 +181,14 @@ abstract class PaymentCoordinator protected constructor(
                 fail(outcome.error)
             }
             RedirectDispatcher.Outcome.Delegated -> {
-                // The merchant's hook owns the page and its return: nothing comes back here.
+                // The merchant's hook owns the page and its return: nothing comes back here. Like
+                // web, whose submit resolves on /validate's answer without waiting for its
+                // redirectionHandler, the attempt concludes now on that answer (SDK-12826).
+                submitting = false
                 behindConfirmation = null
                 dispatch(PluginEvent.Redirect)
                 listener.onRequiresAction()
+                listener.onOutcome(concludedOn(result, returnUrl = null))
             }
             RedirectDispatcher.Outcome.Launched -> {
                 if (launchRedirect == null && behindConfirmation != null) {
@@ -199,20 +203,23 @@ abstract class PaymentCoordinator protected constructor(
         }
     }
 
-    /**
-     * End an attempt whose `/validate` sent the shopper through the Purse confirmation page. A final
-     * answer (`SUCCESS`, `FAILED`, `ERROR`) is the outcome: [PaymentOutcome.Completed]. A pending one
-     * (`WAITING`, `UNCERTAIN`, unknown) is still a payment in flight, never a cancel or a failure —
-     * the validation is spent — so it ends as [PaymentOutcome.ReturnedFromRedirect], confirmed from
-     * the merchant's backend.
-     */
+    /** End an attempt whose `/validate` sent the shopper through the Purse confirmation page: see [concludedOn]. */
     private fun concludeBehindConfirmation(returnUrl: String?) {
         val answer = behindConfirmation ?: return
         behindConfirmation = null
-        listener.onOutcome(
-            if (answer.status in FINAL_STATUSES) PaymentOutcome.Completed(answer) else PaymentOutcome.ReturnedFromRedirect(returnUrl),
-        )
+        listener.onOutcome(concludedOn(answer, returnUrl))
     }
+
+    /**
+     * The outcome of an attempt that ends on `/validate`'s [answer] while a page is still in front of
+     * the shopper — the Purse confirmation page, or any redirect the merchant's `onRedirection` hook
+     * took over. A final answer (`SUCCESS`, `FAILED`, `ERROR`) is the outcome:
+     * [PaymentOutcome.Completed]. A pending one (`WAITING`, `UNCERTAIN`, unknown) is still a payment
+     * in flight, never a cancel or a failure — the validation is spent — so it ends as
+     * [PaymentOutcome.ReturnedFromRedirect], confirmed from the merchant's backend.
+     */
+    private fun concludedOn(answer: ValidationResult, returnUrl: String?): PaymentOutcome =
+        if (answer.status in FINAL_STATUSES) PaymentOutcome.Completed(answer) else PaymentOutcome.ReturnedFromRedirect(returnUrl)
 
     /**
      * The shopper is back from the redirect WebView. `Approved` only means they came back
@@ -224,8 +231,8 @@ abstract class PaymentCoordinator protected constructor(
      * answered before it, so however the page ended — returned, closed or failed to load, none of
      * which changes the payment — the attempt concludes on that answer ([concludeBehindConfirmation]):
      * [PaymentOutcome.Completed] when it is final, [PaymentOutcome.ReturnedFromRedirect] when it is
-     * still pending. Not when the SDK did not open the page itself (the merchant's `onRedirection`
-     * hook took it).
+     * still pending. Not when the SDK did not open the page itself: the attempt then concluded as
+     * soon as the merchant's `onRedirection` hook took it (SDK-12826), and a return here is stray.
      */
     @InternalPurseApi
     fun onRedirectReturn(result: RedirectionCheckoutResult) {

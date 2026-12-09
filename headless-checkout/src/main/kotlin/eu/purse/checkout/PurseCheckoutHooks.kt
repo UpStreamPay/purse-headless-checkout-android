@@ -33,9 +33,12 @@ class PurseCheckoutHooks(
     /**
      * Take a redirect over — web's `redirectionHandler`. Called with the resolved [RedirectAction]
      * (`Get` / `PostForm` / `PostHtml`, see `RedirectionResolver`) after `/validate` asked for one
-     * and before the SDK opens its in-app WebView. Return `true` to handle it yourself (the SDK
-     * then opens nothing, and confirming the outcome on return is yours — see
-     * [PurseHeadlessCheckout.paymentStatus]); return `false` to let the SDK proceed as usual.
+     * and before the SDK opens its in-app WebView. Return `true` to handle it yourself: the SDK
+     * opens nothing, and the payment element's attempt ends at once on `/validate`'s answer, as web's
+     * submit resolves without waiting for its `redirectionHandler` — `PaymentOutcome.Completed` when
+     * that answer is final, `PaymentOutcome.ReturnedFromRedirect` (no URL) while it is pending, never
+     * `Canceled` or `Failed`. Confirming a pending one when the shopper is back is yours — see
+     * [PurseHeadlessCheckout.paymentStatus]. Return `false` to let the SDK proceed as usual.
      * **Throwing opens nothing**: the failure reaches the payment element's listener as an error
      * (and monitoring as `HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR`), the split stays intact, and the
      * shopper can submit again.
