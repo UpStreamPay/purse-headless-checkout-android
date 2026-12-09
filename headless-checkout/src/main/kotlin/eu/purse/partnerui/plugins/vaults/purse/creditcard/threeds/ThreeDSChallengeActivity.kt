@@ -7,6 +7,8 @@ package eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -34,6 +36,8 @@ internal class ThreeDSChallengeActivity : ComponentActivity() {
     private var webView: WebView? = null
     private var delivered = false
     private lateinit var nextUrl: String
+    private var challenge: ThreeDSChallenge? = null
+    private val timeouts = Handler(Looper.getMainLooper())
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,6 +49,7 @@ internal class ThreeDSChallengeActivity : ComponentActivity() {
             finish()
             return
         }
+        this.challenge = challenge
         nextUrl = challenge.nextUrl
         onBackPressedDispatcher.addCallback(
             this,
@@ -87,6 +92,13 @@ internal class ThreeDSChallengeActivity : ComponentActivity() {
         setContentView(view)
         val page = when (challenge) {
             is ThreeDSChallenge.Lyra -> LyraChallenge.page(challenge)
+            is ThreeDSChallenge.Frame -> {
+                // Web's challenge wait: past it, on to the redirection and let the backend decide.
+                if (challenge.timeoutMs > 0) {
+                    timeouts.postDelayed({ finishWith(ThreeDSChallengeResult.Ending.ERROR) }, challenge.timeoutMs)
+                }
+                FrameChallengePage.page(challenge)
+            }
         }
         view.loadDataWithBaseURL("${FrameOrigins.HOST_ORIGIN}/purse-3ds/", page, "text/html", "utf-8", null)
     }
@@ -95,6 +107,12 @@ internal class ThreeDSChallengeActivity : ComponentActivity() {
         val event = runCatching { JSONObject(data.orEmpty()) }.getOrNull() ?: return
         when (event.optString("type")) {
             "done" -> finishWith(ThreeDSChallengeResult.Ending.COMPLETED)
+            "message" -> {
+                val frame = challenge as? ThreeDSChallenge.Frame ?: return
+                if (frame.end.ends(FrameMessage(event.optString("origin"), event.optString("data")))) {
+                    finishWith(ThreeDSChallengeResult.Ending.COMPLETED)
+                }
+            }
             "error" -> {
                 Log.w(TAG, "the 3-D Secure step could not run: ${event.optString("detail")}")
                 finishWith(ThreeDSChallengeResult.Ending.ERROR)
@@ -116,6 +134,7 @@ internal class ThreeDSChallengeActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        timeouts.removeCallbacksAndMessages(null)
         webView?.let {
             it.stopLoading()
             it.destroy()

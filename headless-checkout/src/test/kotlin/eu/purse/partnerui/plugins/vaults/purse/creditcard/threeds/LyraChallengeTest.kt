@@ -9,6 +9,7 @@ import eu.purse.core.session.ThreeDsSettings
 import eu.purse.partnerui.PartnerUiContext
 import java.math.BigDecimal
 import java.time.Instant
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -56,9 +57,15 @@ class LyraChallengeTest {
         api = PaymentApiClient("k", "https://api.example", "e", "s-1"),
     )
 
+    private fun after(result: ValidationResult, context: PartnerUiContext): AfterValidate? =
+        runBlocking { External3DSRegistry.challengeAfter(result, context, runner = null) }
+
+    private fun lyra(result: ValidationResult, context: PartnerUiContext): ThreeDSChallenge.Lyra =
+        (after(result, context) as AfterValidate.Show).challenge as ThreeDSChallenge.Lyra
+
     @Test
     fun `a SUCCESS answer with an authenticationUrl opens the brand's KrAuthenticate, then the redirection`() {
-        val challenge = External3DSRegistry.challengeAfter(validate(), context()) as ThreeDSChallenge.Lyra
+        val challenge = lyra(validate(), context())
 
         assertEquals("https://static.payzen.eu/static/js/authenticate-client/V1.0/kr-authenticate.umd.js", challenge.scriptUrl)
         assertEquals("46159667:testpublickey_x", challenge.publicKey)
@@ -69,19 +76,18 @@ class LyraChallengeTest {
     @Test
     fun `every brand of the family gets its own static host`() {
         listOf("lyra", "payzen", "sogecommerce", "systempay", "scellius").forEach { brand ->
-            val challenge = External3DSRegistry.challengeAfter(validate(partner = brand), context(partner = brand))
-                as ThreeDSChallenge.Lyra
+            val challenge = lyra(validate(partner = brand), context(partner = brand))
             assertEquals(LyraChallenge.endpoints.getValue(brand), challenge.scriptUrl.substringBefore("/static/js"))
         }
     }
 
     @Test
     fun `no step without an authenticationUrl, a SUCCESS, a redirection, or on Purse 3DS`() {
-        assertNull("frictionless answer", External3DSRegistry.challengeAfter(validate(logs = "{}"), context()))
-        assertNull("web's postValidation gate", External3DSRegistry.challengeAfter(validate(status = "FAILED"), context()))
-        assertNull("nowhere to go on to", External3DSRegistry.challengeAfter(validate(redirection = null), context()))
-        assertNull("Purse 3DS replaces it", External3DSRegistry.challengeAfter(validate(), context(vendor = "NETCETERA")))
-        val dalenys = External3DSRegistry.challengeAfter(validate(partner = "dalenys"), context(partner = "dalenys"))
+        assertNull("frictionless answer", after(validate(logs = "{}"), context()))
+        assertNull("web's postValidation gate", after(validate(status = "FAILED"), context()))
+        assertNull("nowhere to go on to", after(validate(redirection = null), context()))
+        assertNull("Purse 3DS replaces it", after(validate(), context(vendor = "NETCETERA")))
+        val dalenys = after(validate(partner = "dalenys"), context(partner = "dalenys"))
         assertNull("a PSP without the step", dalenys)
     }
 

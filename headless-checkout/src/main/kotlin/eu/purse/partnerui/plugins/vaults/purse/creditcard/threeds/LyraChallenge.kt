@@ -25,18 +25,20 @@ internal object LyraChallenge {
         endpoints[partner]?.let { "$it/static/js/authenticate-client/V1.0/kr-authenticate.umd.js" }
 
     /** [Challenge] for [partner]: the step when the card item's logs carry an `authenticationUrl`, else none. */
-    fun challengeFor(partner: String) = Challenge { result: ValidationResult, method: String, nextUrl: String ->
+    fun challengeFor(partner: String) = Challenge { result: ValidationResult, method: String, nextUrl: String, _ ->
         val logs = result.pluginLogs(partner, method)
         val operationUrl = logs?.optString("authenticationUrl").orEmpty()
         val script = scriptUrl(partner)
         if (operationUrl.isEmpty() || script == null) {
             null
         } else {
-            ThreeDSChallenge.Lyra(
-                scriptUrl = script,
-                publicKey = logs?.optString("publicKey").orEmpty(),
-                operationUrl = operationUrl,
-                nextUrl = nextUrl,
+            AfterValidate.Show(
+                ThreeDSChallenge.Lyra(
+                    scriptUrl = script,
+                    publicKey = logs?.optString("publicKey").orEmpty(),
+                    operationUrl = operationUrl,
+                    nextUrl = nextUrl,
+                ),
             )
         }
     }

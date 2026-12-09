@@ -28,6 +28,7 @@ import eu.purse.partnerui.PluginHost
 import eu.purse.partnerui.PurseTheme
 import eu.purse.partnerui.ThemeValues
 import eu.purse.partnerui.plugins.generics.redirection.RedirectionMapper
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.AfterValidate
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.External3DSRegistry
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSChallenge
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSChallengeContract
@@ -302,17 +303,25 @@ class CardCoordinator internal constructor(
     /**
      * Web's bridge `postValidate` with a `vaultExtras` `get3DSRedirection`: after a SUCCESS
      * `/validate` on a session without Purse 3DS, the PSP's visible 3-D Secure step (Lyra's
-     * `KrAuthenticate`), then `redirection.url`. Any other answer — a failure, Purse 3DS, a PSP or an
-     * answer with no step, no launcher wired — follows the redirection as usual.
+     * `KrAuthenticate`, axepta's 3DS Method and challenge), then `redirection.url`. Any other answer —
+     * a failure, Purse 3DS, a PSP or an answer with no step — follows the redirection as usual.
      */
     override suspend fun beforeRedirection(result: ValidationResult, host: PluginHost): Boolean {
-        val challenge = External3DSRegistry.challengeAfter(result, host.buildContext()) ?: return false
-        val launch = launchChallenge ?: return false
+        val step = External3DSRegistry.challengeAfter(result, host.buildContext(), WebViewThreeDSRunner(androidContext))
+            ?: return false
+        val challenge = when (step) {
+            is AfterValidate.Continue -> {
+                continueToRedirection(step.nextUrl)
+                return true
+            }
+            is AfterValidate.Show -> step.challenge
+        }
         val nextUrl = challenge.nextUrl
         try {
-            launch(challenge)
+            (launchChallenge ?: error("no launcher wired"))(challenge)
         } catch (e: Exception) {
-            // The step could not open: as web after a failed step, on to the redirection.
+            // The step could not open: as web after a failed step, on to the redirection — the
+            // answer is no longer /validate's to settle, a hidden part may already have run.
             Log.w(tag, "the 3-D Secure step did not open: ${e.message}")
             continueToRedirection(nextUrl)
             return true

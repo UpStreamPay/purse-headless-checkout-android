@@ -9,6 +9,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import androidx.activity.result.contract.ActivityResultContract
+import org.json.JSONObject
 
 /**
  * A PSP's 3-D Secure step after `/validate`, and the [nextUrl] the shopper is sent to once it ends —
@@ -29,6 +30,30 @@ internal sealed interface ThreeDSChallenge {
         val operationUrl: String,
         override val nextUrl: String,
     ) : ThreeDSChallenge
+
+    /**
+     * An ACS challenge web shows in an iframe (axepta's `creq`, Cybersource's StepUp): [fields]
+     * posted to [url] in a full-screen frame; the frame's first message [end] recognises ends it, or
+     * [timeoutMs].
+     */
+    data class Frame(
+        val url: String,
+        val fields: JSONObject,
+        val end: FrameEnd,
+        val timeoutMs: Long,
+        override val nextUrl: String,
+    ) : ThreeDSChallenge
+
+    /** Which message from its frame ends a [Frame] challenge — web's matcher for that PSP. */
+    enum class FrameEnd {
+        /** Web's axepta `parseThreeDSMessage`. */
+        AXEPTA {
+            override fun ends(message: FrameMessage) = AxeptaChallenge.threeDSResponse(message.data) != null
+        },
+        ;
+
+        abstract fun ends(message: FrameMessage): Boolean
+    }
 }
 
 /** How a [ThreeDSChallenge] ended. Each one continues to [nextUrl]: only the server knows whether the shopper authenticated. */
@@ -60,6 +85,13 @@ internal class ThreeDSChallengeContract : ActivityResultContract<ThreeDSChalleng
                     .putExtra(EXTRA_SCRIPT_URL, input.scriptUrl)
                     .putExtra(EXTRA_PUBLIC_KEY, input.publicKey)
                     .putExtra(EXTRA_OPERATION_URL, input.operationUrl)
+            is ThreeDSChallenge.Frame ->
+                intent
+                    .putExtra(EXTRA_KIND, KIND_FRAME)
+                    .putExtra(EXTRA_FRAME_URL, input.url)
+                    .putExtra(EXTRA_FRAME_FIELDS, input.fields.toString())
+                    .putExtra(EXTRA_FRAME_END, input.end.name)
+                    .putExtra(EXTRA_TIMEOUT_MS, input.timeoutMs)
         }
     }
 
@@ -79,7 +111,12 @@ internal class ThreeDSChallengeContract : ActivityResultContract<ThreeDSChalleng
         const val EXTRA_PUBLIC_KEY = "eu.purse.threeds.PUBLIC_KEY"
         const val EXTRA_OPERATION_URL = "eu.purse.threeds.OPERATION_URL"
         const val EXTRA_ENDING = "eu.purse.threeds.ENDING"
+        const val EXTRA_FRAME_URL = "eu.purse.threeds.FRAME_URL"
+        const val EXTRA_FRAME_FIELDS = "eu.purse.threeds.FRAME_FIELDS"
+        const val EXTRA_FRAME_END = "eu.purse.threeds.FRAME_END"
+        const val EXTRA_TIMEOUT_MS = "eu.purse.threeds.TIMEOUT_MS"
         const val KIND_LYRA = "lyra"
+        const val KIND_FRAME = "frame"
 
         /** Read a [ThreeDSChallenge] back from [intent]; `null` when it is not one. */
         fun challengeOf(intent: Intent): ThreeDSChallenge? {
@@ -89,6 +126,14 @@ internal class ThreeDSChallengeContract : ActivityResultContract<ThreeDSChalleng
                     scriptUrl = intent.getStringExtra(EXTRA_SCRIPT_URL) ?: return null,
                     publicKey = intent.getStringExtra(EXTRA_PUBLIC_KEY) ?: return null,
                     operationUrl = intent.getStringExtra(EXTRA_OPERATION_URL) ?: return null,
+                    nextUrl = nextUrl,
+                )
+                KIND_FRAME -> ThreeDSChallenge.Frame(
+                    url = intent.getStringExtra(EXTRA_FRAME_URL) ?: return null,
+                    fields = runCatching { JSONObject(intent.getStringExtra(EXTRA_FRAME_FIELDS).orEmpty()) }.getOrNull() ?: return null,
+                    end = ThreeDSChallenge.FrameEnd.entries.firstOrNull { it.name == intent.getStringExtra(EXTRA_FRAME_END) }
+                        ?: return null,
+                    timeoutMs = intent.getLongExtra(EXTRA_TIMEOUT_MS, 0L),
                     nextUrl = nextUrl,
                 )
                 else -> null

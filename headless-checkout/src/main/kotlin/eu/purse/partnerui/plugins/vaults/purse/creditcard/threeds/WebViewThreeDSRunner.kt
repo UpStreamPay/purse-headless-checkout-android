@@ -89,7 +89,7 @@ internal class WebViewThreeDSRunner(private val context: Context) : ThreeDSRunne
         return when (event.optString("type")) {
             "message" -> {
                 val message = FrameMessage(event.optString("origin"), event.optString("data"))
-                if (!FrameOrigins.isAllowed(message.origin, request.url)) return null
+                if (!request.onlyFromFrame && !FrameOrigins.isAllowed(message.origin, request.url)) return null
                 runCatching { accept(message) }.getOrNull()?.let { HiddenFrameOutcome.Accepted(it) }
             }
             "navigated" -> HiddenFrameOutcome.Navigated.takeIf { request.listenForNavigation }

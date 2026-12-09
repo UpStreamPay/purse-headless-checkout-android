@@ -30,8 +30,10 @@ internal object HiddenFrameHost {
           var target = ${jsString(request.url)};
           var fields = JSON.parse(${jsString(request.fields.toString())});
           var listenForNavigation = ${request.listenForNavigation};
+          var onlyFromFrame = ${request.onlyFromFrame};
           function send(event) { $BRIDGE.postMessage(JSON.stringify(event)); }
           window.addEventListener('message', function (e) {
+            if (onlyFromFrame && e.source !== document.getElementById('purse3dsMethod').contentWindow) return;
             var data = typeof e.data === 'string' ? e.data : JSON.stringify(e.data);
             send({ type: 'message', origin: String(e.origin), data: data });
           });

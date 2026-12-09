@@ -30,12 +30,22 @@ internal fun interface Fingerprint {
 }
 
 /**
- * A PSP's step after `/validate`: the [ThreeDSChallenge] to run for the card item ([method]) of
- * [result] before sending the shopper to [nextUrl] (`redirection.url`), or `null` when this answer
- * needs none — the redirection is then followed as for any card.
+ * A PSP's step after `/validate`, for the card item ([method]) of [result], with [nextUrl]
+ * (`redirection.url`) to go on to. May run a hidden part first through [runner] (axepta's 3DS
+ * Method). Returns `null` when this answer needs no step — the redirection is then followed as for
+ * any card.
  */
 internal fun interface Challenge {
-    fun prepare(result: ValidationResult, method: String, nextUrl: String): ThreeDSChallenge?
+    suspend fun prepare(result: ValidationResult, method: String, nextUrl: String, runner: ThreeDSRunner?): AfterValidate?
+}
+
+/** What a PSP's step after `/validate` leads to. */
+internal sealed interface AfterValidate {
+    /** Show [challenge], then go on to its `nextUrl`. */
+    data class Show(val challenge: ThreeDSChallenge) : AfterValidate
+
+    /** The step ran without anything to show (a frictionless 3DS Method): go on to [nextUrl]. */
+    data class Continue(val nextUrl: String) : AfterValidate
 }
 
 /** Web's `vaultExtras` mapping, reduced to the PSPs with an `external3DS`. */
@@ -45,6 +55,7 @@ internal object External3DSRegistry {
         "payline" to External3DS(fingerprint = Fingerprints.payline),
         "centralpay" to External3DS(fingerprint = Fingerprints.centralpay),
         "worldpay" to External3DS(fingerprint = Fingerprints.worldpay),
+        "axepta" to External3DS(challenge = AxeptaChallenge),
     ) + LyraChallenge.endpoints.keys.associateWith { External3DS(challenge = LyraChallenge.challengeFor(it)) }
 
     /** The PSP's 3DS step for [partnerWireValue], or `null` when its vault card has none. */
@@ -56,12 +67,12 @@ internal object External3DSRegistry {
      * `postValidation` gate), never on a Purse 3DS session, and only with a `redirection.url` to go
      * on to.
      */
-    fun challengeAfter(result: ValidationResult, context: PartnerUiContext): ThreeDSChallenge? {
+    suspend fun challengeAfter(result: ValidationResult, context: PartnerUiContext, runner: ThreeDSRunner?): AfterValidate? {
         if (!result.isSuccess) return null
         if (context.session.threeDsSettings?.isPurseHosted == true) return null
         val step = forPartner(context.partner.wireValue)?.challenge ?: return null
         val nextUrl = result.redirection?.url ?: return null
-        return step.prepare(result, context.method.wireValue, nextUrl)
+        return step.prepare(result, context.method.wireValue, nextUrl, runner)
     }
 }
 

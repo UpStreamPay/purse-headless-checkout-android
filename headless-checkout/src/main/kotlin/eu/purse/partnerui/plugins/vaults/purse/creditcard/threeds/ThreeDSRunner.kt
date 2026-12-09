@@ -19,7 +19,8 @@ internal interface ThreeDSRunner {
 
     /**
      * Post [request]'s fields into a hidden frame and wait for the first message [accept] maps to a
-     * value. [accept] only sees messages from [FrameOrigins.isAllowed] origins.
+     * value. [accept] only sees messages from [FrameOrigins.isAllowed] origins — or, with
+     * [HiddenFrameRequest.onlyFromFrame], only the frame's own.
      */
     suspend fun collectInHiddenFrame(request: HiddenFrameRequest, accept: (FrameMessage) -> String?): HiddenFrameOutcome
 }
@@ -30,6 +31,11 @@ internal data class HiddenFrameRequest(
     val fields: JSONObject,
     /** Web's `listenForNavigation`: the frame leaving its blank page ends the wait too (centralpay). */
     val listenForNavigation: Boolean = false,
+    /**
+     * Web's `waitForFrameMessage` instead of the fingerprint's origin check: only messages the frame
+     * itself posts count, from whatever origin it navigated to (axepta's notification page).
+     */
+    val onlyFromFrame: Boolean = false,
     val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
 ) {
     companion object {
