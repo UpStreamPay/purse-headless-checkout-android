@@ -13,11 +13,11 @@ fields themselves.
 | Family | **vault** — `PluginRegistry.registerVault(VaultVendor.PURSE)`, keyed by vault vendor, not `(partner, method)`, and resolved **first** (before generic/partner) |
 | Native SDK | `eu.purse.securefields` (`SecureFieldsAndroid`, `VaultField`) wrapped by the SDK's `PurseCardForm` |
 | UI surface | Compose — `rememberCardCoordinator(host, listener)` + `PurseCardForm`, or simply `rememberPaymentElement` |
-| Native step vs `/validate` | tokenize **before**, then `/validate` — no `/init` |
+| Native step vs `/validate` | tokenize **before**, then `/validate` — no `/init` (Cybersource aside); the PSP's own 3-D Secure step around it when Purse 3DS is off ([specificity 12](#psp-3ds)) |
 | Gates `isPaymentFulfilled`? | **Yes** — the only plugin that does |
 | Saved cards | **Yes** — `host(token)`: a CVV-only form when `token.requiresCvv` (`Mode.TOKEN_CVV`), no form behind the no-CVV gates (`Mode.TOKEN_NO_CVV`) |
 | Artifact | `eu.purse:headless-checkout-android` (always present) |
-| Manifest work | None (3-D Secure uses the Activity the SDK ships) |
+| Manifest work | None (3-D Secure uses the Activities the SDK ships) |
 
 Because the vault family resolves first, this plugin serves *any* partner's `creditcard` as long as
 the session marks it Purse-vaulted — `CardPlugin(partner)` carries whichever partner that is into the
@@ -31,6 +31,7 @@ the session marks it Purse-vaulted — `CardPlugin(partner)` carries whichever p
 | per-method `configurations.vault.supported_brands` | `PartnerUiContext.configuration?.vault?.supportedBrands` (`List<CardBrand>`) | which schemes SecureFields accepts; empty falls back to `[VISA, MASTERCARD, CB]` |
 | per-method `configurations.vault.vendor` | plugin resolution | must be `purse` for this plugin to be chosen |
 | session `redirection` | `PluginHost.redirectionReturnUrl` | the 3-D Secure WebView's "known terminal page" hint |
+| `widget.data`'s `three_ds_settings.vendor` | `LegacyPaymentSession.threeDsSettings` | `NETCETERA` (Purse 3DS) turns the PSP's own 3-D Secure step off; `PARTNER` or none leaves it on |
 
 Note the two `vault` blocks are **different**: the session-level one carries the tenant, the
 per-method one the brands.
@@ -70,13 +71,24 @@ sequenceDiagram
     Ck->>Pl: validateUi(context)
     Pl-->>Ck: true (a vault token exists)
     Ck->>Pl: preValidation(context)
-    Pl-->>Ck: item payload - vault_vendor_token_id + card.bin + partner_data.browser, no step_id
+    opt PSP with a device-data collection (payline, centralpay, worldpay, cybersource), Purse 3DS off
+        Pl->>Api: POST /3ds/init (the item, vault token included)
+        Api-->>Pl: step_id + logs (3DS Method / Cardinal DDC)
+        Pl->>Pl: hidden WebView: the collection, its message
+    end
+    Pl-->>Ck: item payload - vault_vendor_token_id (or partner_data.session) + card.bin + partner_data.browser
     Ck->>Api: POST /validate (all splits)
     Api-->>Ck: results + redirection + global_status
     Ck-->>Co: ValidationResult
     Co-->>App: Listener.onPaymentId (if the response carries one)
 
-    alt 3-D Secure redirect present
+    alt PSP step after /validate (Lyra family, axepta, cybersource), SUCCESS, Purse 3DS off
+        Co-->>App: Listener.onRequiresAction()
+        Co->>Co: ThreeDSChallengeActivity (KrAuthenticate, or the ACS frame)
+        Co->>Rd: launch redirection.url
+        Rd-->>Co: back (or closed)
+        Co-->>App: onOutcome(ReturnedFromRedirect(returnUrl)) — confirm from your backend
+    else 3-D Secure redirect present
         Co-->>App: Listener.onRequiresAction()
         Co->>Rd: launch (in-app WebView)
         Rd-->>Co: Approved / Canceled / Failed
@@ -92,13 +104,15 @@ sequenceDiagram
 
 ## Specificities
 
-1. **No `/init`.** SecureFields tokenizes without it and the Payment API takes a vault card's
-   `/validate` without a step, so `preValidation` only builds the `/validate` payload, with no
-   `step_id`. This matches web's purse vault bridge, which sets `skipInit` (since headless-checkout
-   3.73.0) and validates with `step_id: null`. The `/init` is not just useless but harmful: Worldpay
-   refuses it (`Session data doesn't meet the partner's requirements`, SDK-12570). Web lets a partner
-   opt back in with `vaultExtras.skipInit: false` (only Cybersource does); Android has no such opt-in.
-   There is consequently **no `buildRequest`** on this plugin.
+1. **No `/init`, Cybersource aside.** SecureFields tokenizes without it and the Payment API takes a
+   vault card's `/validate` without a step, so `preValidation` only builds the `/validate` payload,
+   with no `step_id`. This matches web's purse vault bridge, which sets `skipInit` (since
+   headless-checkout 3.73.0) and validates with `step_id: null`. The `/init` is not just useless but
+   harmful: Worldpay refuses it (`Session data doesn't meet the partner's requirements`, SDK-12570).
+   Web lets a partner opt back in with `vaultExtras.skipInit: false`, and only Cybersource does:
+   without it `/3ds/init` answers 409. Android sends Cybersource's `/init` at submit (web: when the
+   form mounts), then `/validate` names `/3ds/init`'s step (naming `/init`'s answers 412). There is
+   **no `buildRequest`** on this plugin.
 2. **`partner_data.browser` on `/validate`**, fresh card and saved token alike — web's
    hostedfields `getBrowserData`. The coordinator reads it at submit with
    `RedirectionMapper.browserData`, so it describes the in-app WebView a 3-D Secure challenge opens
@@ -169,6 +183,38 @@ sequenceDiagram
     - `TOKEN_NO_CVV`: nothing is rendered (`sdk.render()` is never called — SecureFields builds its
       native fields lazily) and nothing gates; `submit()` skips tokenization and goes straight to
       `/validate` with the token payload, then follows a 3-D Secure redirect as usual.
+12. <a id="psp-3ds"></a>**The PSP's own 3-D Secure (web's `vaultExtras.external3DS`, SDK-12710).** On a
+    session whose `three_ds_settings.vendor` is not a Purse vendor, some PSPs need a browser step the
+    card plugin runs for them, as web's purse vault bridge does. Without it payline answered
+    `BAD_REQUEST`, worldpay declined, and payzen, sogecommerce and lyra stayed `PENDING` (SDK-12584).
+
+    | PSP | Before `/validate` (`preValidate`) | After a SUCCESS `/validate` (`get3DSRedirection`) |
+    |---|---|---|
+    | payline | `/3ds/init`, 3DS Method in a hidden frame; its notification is `partner_data.session` | — (a challenge comes as the usual `creq` redirect) |
+    | centralpay | the same, waited for (message, navigation or 10 s), `session: null` | — (same) |
+    | worldpay | `/3ds/init`, Cardinal device-data collection; its `SessionId` | — (StepUp as the usual redirect) |
+    | cybersource | `/init`, `/3ds/init`, Cardinal DDC; `profile.completed`'s `SessionId` | StepUp form in the challenge frame, if the logs carry a JWT |
+    | axepta | — | 3DS Method in a hidden frame (45 s); a challenge in the frame if the issuer asks |
+    | lyra, payzen, sogecommerce, systempay, scellius | — | `KrAuthenticate(publicKey).authenticate(authenticationUrl)` from the brand's static host |
+
+    - **Before `/validate`** (`CardPlugin.preValidation`): only with a vault token (a fresh card or a
+      saved card's CVV); `/3ds/init` takes the item, so `/validate` goes without
+      `vault_vendor_token_id`. The collection runs in an off-screen WebView the coordinator lends
+      through `collected` (`WebViewThreeDSRunner`); without one (process death) it is skipped and
+      `session` is `null`. A refused `/3ds/init` fails the attempt before `/validate`.
+    - **After `/validate`** (`CardCoordinator.beforeRedirection`): `ThreeDSChallengeActivity`, full
+      screen, not exported, kept through configuration changes. However it ends — the PSP's callback,
+      an error, a timeout, the shopper backing out — the shopper goes on to `redirection.url`, where
+      the server reads the authentication from the PSP. `/validate`'s answer predates it, so the
+      attempt ends as `ReturnedFromRedirect`, even behind the Purse confirmation page, and never as
+      `Canceled`.
+    - **Bridge**: the WebViews' pages are local (`https://appassets.androidplatform.net`) and report to
+      Kotlin through androidx.webkit's `addWebMessageListener`, allowed for that origin only. Messages
+      are then judged as web does: the fingerprint's origin allowlist (the page, the target, the
+      Payment API hosts), or only the frame's own messages (axepta, challenges). Values from the API
+      enter the pages as escaped JS strings; Lyra's script comes from the brand table only.
+    - **Not ported**: web's `delegate3DSChallenge` popup and Lyra's delegated expert loop — an app has
+      no popup. The merchant's `onRedirection` hook still gets the redirection that follows the step.
 
 ## Host integration
 
@@ -216,10 +262,10 @@ either way.
 |---|---|
 | `onReady(ready)` | Form validity changed (mirrors `formValid`; also re-fired if `submit()` is refused) |
 | `onOutcome(PaymentOutcome.Completed)` | Terminal, no redirect pending — `status` is the API's verdict (`SUCCESS`, or a refusal) |
-| `onOutcome(PaymentOutcome.ReturnedFromRedirect)` | The shopper came back from a redirect — not an outcome, confirm from your backend ([recipe 9](../integration/recipes.md#9-confirm-after-a-redirect-ask-your-backend)) |
+| `onOutcome(PaymentOutcome.ReturnedFromRedirect)` | The shopper came back from a redirect — not an outcome, confirm from your backend ([recipe 9](../integration/recipes.md#9-confirm-after-a-redirect-ask-your-backend)). Always the end of an attempt that went through the PSP's own 3-D Secure step after `/validate`, the redirection closed or not |
 | `onRequiresAction()` | A 3-D Secure step is being launched (informational) |
 | `onPaymentId(id)` | Informational `payment_id` off the confirmation-page JWT |
-| `onOutcome(PaymentOutcome.Canceled)` | The 3-D Secure WebView was dismissed | |
+| `onOutcome(PaymentOutcome.Canceled)` | The 3-D Secure WebView was dismissed (not after the PSP's own step: see `ReturnedFromRedirect`) | |
 | `onOutcome(PaymentOutcome.Failed)` | Tokenization (`SubmitResult.Error`), `/validate`, or redirect launch failed |; `error` is the typed `PurseException` (`PartnerUiException` for the partner's own failures) |
 
 ## Failure modes
@@ -233,6 +279,8 @@ either way.
 | Form rebuilds and loses input on every keystroke elsewhere | The `host` wasn't `remember`ed — specificity 5 |
 | SecureFields fails to initialize | Blank `vaultTenantId` — the session carries no `vault.vendor_front_data.purse.tenant_id` |
 | `selected_network` missing from `/validate` | No brand detected/selected (`Brand.UNKNOWN` maps to `null`) — valid, the backend resolves it |
+| `Failed` with `Payment API POST /3ds/init failed` | The PSP refused the 3-D Secure initialisation; nothing was validated, the shopper may retry |
+| `adb logcat -s PurseThreeDS` | The PSP 3-D Secure step: how each hidden collection and challenge ended |
 
 ## Files
 
@@ -244,6 +292,10 @@ either way.
 | `CardForm.kt` | `PurseCardForm` — labels, help texts and errors around the secure fields |
 | `CardField.kt` | `CardField` (+ `purse_card_*` test tags), `CardFieldState`, the per-field state reducer and error rule behind `fieldStates` / `errorMessage` |
 | `CardFormCopy.kt` | `CardFormTexts` over the `purse_card_*` resources, read in `PluginOptions.locale` |
+| `threeds/External3DS.kt` | the per-PSP table (web's `vaultExtras.external3DS`), the fingerprints, the post-validate gate |
+| `threeds/LyraChallenge.kt`, `AxeptaChallenge.kt`, `CybersourceChallenge.kt` | each PSP's step after `/validate` |
+| `threeds/ThreeDSRunner.kt`, `HiddenFrameHost.kt`, `WebViewThreeDSRunner.kt` | the hidden collection frame and its origin check |
+| `threeds/ThreeDSChallenge.kt`, `ThreeDSChallengeActivity.kt`, `FrameChallengePage.kt` | the visible step, its contract and pages |
 
 Web reference: `usp-widget/packages/partner-ui/src/plugins/vaults/purse/creditcard/` (bridge) and
 `plugins/generics/hostedfields/` (the form/lifecycle half).

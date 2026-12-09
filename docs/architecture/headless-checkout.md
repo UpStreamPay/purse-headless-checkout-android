@@ -58,7 +58,10 @@ at class load, and `rememberPaymentElement` asks the plugin's module for its Com
 - Session-level `vault.vendor_front_data` (Purse `tenant_id`, PCI-proxy `merchant_id`) →
   `PaymentSession.vaultsConfiguration`.
 - Per-method `configurations.vault` (`supported_brands`, `vendor`, `external_three_ds_enabled`) →
-  `PrimaryMethod.supportedBrands`.
+  `PrimaryMethod.supportedBrands`. `external_three_ds_enabled` is parsed but read by nothing, on web
+  either.
+- `widget.data`'s `three_ds_settings.vendor` → `LegacyPaymentSession.threeDsSettings`: a Purse vendor
+  (`NETCETERA`) turns the card PSP's own 3-D Secure step off (card-purse-vault §12).
 - `configurations.settings.merchant_specifics.integration_mode` → `PrimaryMethod.integrationType`
   (`redirection` / `popup`).
 
