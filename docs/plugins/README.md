@@ -124,6 +124,12 @@ throws opens nothing either, and the coordinator reports `"onRedirection hook fa
 element listener and releases its re-entrancy guard so the shopper can submit again. Only the
 delegated and launched paths dispatch `PluginEvent.Redirect` / `onRequiresAction`.
 
+A delegated redirect has no return the SDK can see, so the coordinator concludes the attempt right
+after `onRequiresAction`, on `/validate`'s answer — web's submit resolves the same way, without
+waiting for its `redirectionHandler` (SDK-12826): `Completed` when the answer is final (`SUCCESS`,
+`FAILED`, `ERROR`), `ReturnedFromRedirect(returnUrl = null)` while it is pending (`WAITING`,
+`UNCERTAIN`), never `Canceled` or `Failed`. iOS reports the same.
+
 Two shapes are deliberately **dropped**, because neither is a genuine PSP/bank redirect:
 
 - web's `should_submit_widget` fallback — "resubmit the widget's own page", meaningless headless
@@ -170,7 +176,7 @@ The coordinator follows it like any redirect, as web does, then reports `/valida
 `PaymentOutcome.Completed` however the page ended — returned, closed, failed to load or never
 opened — when that answer is final (`SUCCESS`, `FAILED`, `ERROR`) (SDK-12583 #12). A pending answer
 ends as `ReturnedFromRedirect` in all those cases, never `Canceled` or `Failed`: the validation is
-spent. A page your `onRedirection` hook took over is yours to conclude. If the host Activity was
+spent. A page your `onRedirection` hook took over concludes the same way, at once (SDK-12826). If the host Activity was
 recreated meanwhile, that answer is gone and the return falls back to `ReturnedFromRedirect`.
 
 ### Reading the session's transactions — operations, not payments

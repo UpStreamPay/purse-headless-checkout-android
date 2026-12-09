@@ -285,8 +285,11 @@ PurseHeadlessCheckout.init(
 )
 ```
 
-Self-submitting flows (a wallet approval) skip `onBeforeValidate`. When you take a redirect over,
-confirming the outcome on return is yours (recipe 9).
+Self-submitting flows (a wallet approval) skip `onBeforeValidate`. When you take a redirect over
+(`true`), the payment element ends the attempt at once on `/validate`'s answer, as web's submit does:
+`PaymentOutcome.Completed` when it is final, `ReturnedFromRedirect` with a `null` `returnUrl` while it
+is pending (`WAITING`, `UNCERTAIN`) — never `Canceled` or `Failed`. iOS reports the same. Confirming a
+pending payment once the shopper is back from your page is yours (recipe 9).
 
 ## 11. Events and monitoring
 

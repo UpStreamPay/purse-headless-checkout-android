@@ -175,7 +175,8 @@ override fun onOutcome(outcome: PaymentOutcome) = when (outcome) {
 - `Completed` — `/validate` answered directly, or through Purse's own confirmation page, which the
   SDK follows (as web does) before reporting that answer. `status` is the API's verdict: `PaymentStatus.SUCCESS`
   is a payment, anything else a declined payment.
-- `ReturnedFromRedirect` — the shopper came back from a redirect (3-D Secure, PayPal, a PSP page).
+- `ReturnedFromRedirect` — the shopper came back from a redirect (3-D Secure, PayPal, a PSP page),
+  or left for one your `onRedirection` hook took over while the payment was pending (no `returnUrl`).
   That is **not** an outcome. `returnUrl` is the URL they came back on, with the platform's signed
   `purse-redirection-data` token when it sent them through the session's return URL — the SDK does not
   verify it, so pass it to your backend. Ask your backend: it reads the session with its merchant credentials,

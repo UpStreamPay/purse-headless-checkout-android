@@ -62,7 +62,7 @@ adds or removes a divergence.
 | `element.isFulfilled()` refused by `setAsPrimarySource` | `isPaymentFulfilled` flow + `setFulfilled(item, …)` gate |
 | `getPaymentElement()`, `element.appendTo()`, `hasUI()` | `rememberPaymentElement()`, `PaymentElementUi()`, `PaymentElement.hasUi` |
 | `element.on('ready' …)` | `PaymentElementListener.onReady` and `pluginEvents` flow |
-| `redirectionHandler` | `PurseCheckoutHooks.onRedirection` (through `RedirectionDelegate`) |
+| `redirectionHandler` | `PurseCheckoutHooks.onRedirection` (through `RedirectionDelegate`); a hook that takes the redirect ends the attempt at once on `/validate`'s answer, as web's submit resolves (SDK-12826) |
 | `context.dmz.initialStepId` | `PartnerUiContext.collected[COLLECTED_STEP_ID]` |
 | `temporaryToken.register()` | `registerSecondary(token, …)` |
 | `withEvents(plugin)` proxy | `PartnerUiContext.dispatchEvent` + `PurseHeadlessCheckout.onPluginEvent` |
