@@ -61,6 +61,11 @@ internal class ThreeDSChallengeActivity : ComponentActivity() {
             finishWith(ThreeDSChallengeResult.Ending.ABANDONED)
             return
         }
+        if (challenge is ThreeDSChallenge.Frame && !FrameOrigins.isPostable(challenge.url)) {
+            Log.w(TAG, "refused 3-D Secure challenge url")
+            finishWith(ThreeDSChallengeResult.Ending.ERROR)
+            return
+        }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             finishWith(ThreeDSChallengeResult.Ending.ERROR)
             return

@@ -28,6 +28,15 @@ class HiddenFrameTest {
     }
 
     @Test
+    fun `only https URLs are posted to`() {
+        assertTrue(FrameOrigins.isPostable("https://acs.example/creq"))
+        assertFalse(FrameOrigins.isPostable("javascript:alert(1)"))
+        assertFalse(FrameOrigins.isPostable("http://acs.example/creq"))
+        assertFalse(FrameOrigins.isPostable("data:text/html,x"))
+        assertFalse(FrameOrigins.isPostable("not a url"))
+    }
+
+    @Test
     fun `the host page cannot be broken out of by the URL or a field`() {
         val request = HiddenFrameRequest(
             url = "https://acs.example/m?x=\"</script><script>alert(1)</script>",

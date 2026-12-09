@@ -83,6 +83,15 @@ internal object FrameOrigins {
         return host in PURSE_API_HOSTS
     }
 
+    /**
+     * Whether a 3DS page may post to [url]: https only, as the redirect WebView loads — never
+     * `javascript:` or a scheme an ACS has no business with (web's `isValidUrl`).
+     */
+    fun isPostable(url: String): Boolean {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrEmpty()
+    }
+
     private fun originOf(url: String): String? = runCatching {
         val uri = URI(url)
         val scheme = uri.scheme ?: return null

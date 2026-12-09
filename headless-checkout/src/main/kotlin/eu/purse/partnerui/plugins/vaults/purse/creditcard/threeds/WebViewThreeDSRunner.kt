@@ -38,6 +38,9 @@ internal class WebViewThreeDSRunner(private val context: Context) : ThreeDSRunne
         request: HiddenFrameRequest,
         accept: (FrameMessage) -> String?,
     ): HiddenFrameOutcome = withContext(Dispatchers.Main) {
+        if (!FrameOrigins.isPostable(request.url)) {
+            return@withContext HiddenFrameOutcome.Unavailable("refused 3-D Secure collection url")
+        }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             return@withContext HiddenFrameOutcome.Unavailable("WebView without web message listeners")
         }
