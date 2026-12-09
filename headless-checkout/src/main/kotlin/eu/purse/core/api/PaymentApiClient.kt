@@ -5,6 +5,7 @@
 package eu.purse.core.api
 
 import eu.purse.checkout.confirmation.SESSION_READ_DEPRECATED
+import eu.purse.core.payload.Init3DSResult
 import eu.purse.core.payload.ValidateItemPayload
 import eu.purse.core.payload.ValidationResult
 import eu.purse.core.payment.LoanProduct
@@ -36,6 +37,14 @@ class PaymentApiClient(
     private val sessionId: String,
 ) {
     private val root: String = apiRoot.trimEnd('/')
+
+    /**
+     * `POST /3ds/init` — web's `FetchPaymentAPI.init3DS`: the PSP's 3-D Secure device-data collection
+     * for a vault card, sent with the `/validate` item (vault token included) before `/validate`.
+     * Not guarded or retried: like web, a failure ends the attempt before `/validate` is sent, so
+     * nothing was charged and the shopper may submit again.
+     */
+    internal fun init3DS(payload: JSONObject): Init3DSResult = Init3DSResult.fromJson(post("/3ds/init", payload.toString()))
 
     /**
      * `POST /init` — see docs/architecture/headless-checkout.md#init-and-validate. Runs under
