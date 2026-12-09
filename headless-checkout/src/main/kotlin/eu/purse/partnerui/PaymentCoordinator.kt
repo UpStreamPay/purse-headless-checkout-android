@@ -19,6 +19,7 @@ import eu.purse.partnerui.redirect.withReturnUrlPrefix
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -43,7 +44,9 @@ abstract class PaymentCoordinator protected constructor(
     /**
      * Set from the shopper's submit gesture to a terminal outcome — a double tap must never
      * `POST /validate` twice for one session (the second answer is a `409`). Cleared on every
-     * terminal listener call and on return from a redirect.
+     * terminal listener call and on return from a redirect — except after a redirect the
+     * merchant's `onRedirection` hook took over or threw on: the session is spent, so it stays up
+     * until the next [attach] (SDK-12826).
      */
     protected var submitting = false
 
@@ -136,7 +139,10 @@ abstract class PaymentCoordinator protected constructor(
                 val result = withContext(Dispatchers.IO) { host.submitPayment() }
                 resolveOutcome(result, host)
             } catch (e: CancellationException) {
-                throw e // the host scope is gone: nobody is left to tell
+                // The host scope gone: rethrown, nobody is left to tell. Any other cancellation
+                // (a timeout below) is a failed submit as before.
+                ensureActive()
+                onSubmitFailed(e)
             } catch (e: Exception) {
                 onSubmitFailed(e)
             }
@@ -169,6 +175,8 @@ abstract class PaymentCoordinator protected constructor(
         // opens only when the hook declines.
         val outcome = try {
             RedirectDispatcher.dispatch(action, host, launchRedirect)
+        } catch (e: CancellationException) {
+            throw e // only the host scope's own cancellation gets this far: nobody is left to tell
         } catch (e: Exception) {
             // The WebView could not open. Behind the confirmation page that changes nothing: the
             // payment already went through /validate, so never report it as a failed attempt.

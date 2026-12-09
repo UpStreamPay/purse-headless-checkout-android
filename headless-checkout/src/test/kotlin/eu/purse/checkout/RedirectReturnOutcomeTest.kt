@@ -17,7 +17,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -269,13 +272,28 @@ class RedirectReturnOutcomeTest {
     }
 
     @Test
-    fun `a cancelled hook is not a failed hook`() {
-        val cancelled = object : RedirectionDelegate {
-            override suspend fun delegateRedirection(action: RedirectAction): Boolean = throw CancellationException("host scope gone")
+    fun `a cancellation inside the hook is a failed hook, the scope's own is rethrown`() {
+        runBlocking {
+            val ownTimeout = object : RedirectionDelegate {
+                override suspend fun delegateRedirection(action: RedirectAction): Boolean =
+                    throw CancellationException("the hook's own withTimeout")
+            }
+            val failed = RedirectDispatcher.dispatch(RedirectAction.Get(challengePage), ownTimeout, launch = null)
+            assertTrue("the attempt still concludes", failed is RedirectDispatcher.Outcome.HookFailed)
+
+            val started = CompletableDeferred<Unit>()
+            var outcome: RedirectDispatcher.Outcome? = null
+            val waiting = object : RedirectionDelegate {
+                override suspend fun delegateRedirection(action: RedirectAction): Boolean {
+                    started.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+            val job = launch { outcome = RedirectDispatcher.dispatch(RedirectAction.Get(challengePage), waiting, launch = null) }
+            started.await()
+            job.cancelAndJoin()
+            assertEquals("the scope's cancellation reports nothing", null, outcome)
         }
-        val thrown =
-            runCatching { runBlocking { RedirectDispatcher.dispatch(RedirectAction.Get(challengePage), cancelled, launch = null) } }
-        assertTrue("rethrown, never Outcome.HookFailed", thrown.exceptionOrNull() is CancellationException)
     }
 
     @Test

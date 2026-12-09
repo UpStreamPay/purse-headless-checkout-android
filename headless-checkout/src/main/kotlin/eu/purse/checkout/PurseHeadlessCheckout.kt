@@ -81,7 +81,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -1573,15 +1575,22 @@ class PurseHeadlessCheckout private constructor(
         return try {
             hook(action)
         } catch (e: CancellationException) {
-            throw e // a cancelled scope is not a failed hook
+            // Our own scope cancelled: rethrown. A cancellation inside the hook (its own
+            // withTimeout, a job it cancelled) is a failed hook like any other throw.
+            currentCoroutineContext().ensureActive()
+            throw redirectionHookFailed(e)
         } catch (e: Exception) {
-            bus.post(
-                CheckoutEventCode.HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR,
-                EventLevel.ERROR,
-                monitoringPayload("hook" to "onRedirection", "message" to e.message),
-            )
-            throw PurseCheckoutException.HookFailed("onRedirection", e, PurseErrorCode.POST_VALIDATE_FAILED)
+            throw redirectionHookFailed(e)
         }
+    }
+
+    private fun redirectionHookFailed(e: Exception): PurseCheckoutException.HookFailed {
+        bus.post(
+            CheckoutEventCode.HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR,
+            EventLevel.ERROR,
+            monitoringPayload("hook" to "onRedirection", "message" to e.message),
+        )
+        return PurseCheckoutException.HookFailed("onRedirection", e, PurseErrorCode.POST_VALIDATE_FAILED)
     }
 
     /**
