@@ -25,6 +25,7 @@ import eu.purse.partnerui.PluginHost
 import eu.purse.partnerui.PurseTheme
 import eu.purse.partnerui.ThemeValues
 import eu.purse.partnerui.plugins.generics.redirection.RedirectionMapper
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.WebViewThreeDSRunner
 import eu.purse.partnerui.redirect.RedirectionCheckoutContract
 import eu.purse.securefields.SecureFieldsAndroid
 import eu.purse.securefields.SecureFieldsListener
@@ -293,6 +294,7 @@ class CardCoordinator internal constructor(
         cardHost.setCollected(
             buildMap {
                 put(CardPlugin.COLLECTED_BROWSER, browser)
+                put(CardPlugin.COLLECTED_THREEDS_RUNNER, WebViewThreeDSRunner(androidContext))
                 if (tokenized != null) {
                     put(CardPlugin.COLLECTED_TOKEN, tokenized.vaultFormToken)
                     put(CardPlugin.COLLECTED_BIN, tokenized.card?.bin)

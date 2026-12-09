@@ -1,6 +1,7 @@
 // Web: packages/partner-ui/src/plugins/vaults/purse/creditcard + generics/hostedfields
 // Same: token from the vault into /validate with `partner_data.browser`; saved token + CVV-only token side by side;
-// no /init (the bridge's `skipInit`), so /validate carries no step.
+// no /init (the bridge's `skipInit`), so /validate carries no step; the PSP's `external3DS.preValidate`
+// (`/3ds/init` + device-data collection, `utils.ts` `handleExternal3ds`) on a session without Purse 3DS.
 // Differs: no `vaultExtras.skipInit: false` opt-back-in (only Cybersource uses it on web).
 package eu.purse.partnerui.plugins.vaults.purse.creditcard
 
@@ -11,6 +12,8 @@ import eu.purse.core.payment.Partner
 import eu.purse.partnerui.PartnerUiContext
 import eu.purse.partnerui.PartnerUiPlugin
 import eu.purse.partnerui.plugins.generics.redirection.RedirectionMapper
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.External3DSRegistry
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSRunner
 import org.json.JSONObject
 
 /**
@@ -61,13 +64,14 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
             } else {
                 null
             }
-            return ItemPayload(
+            val item = ItemPayload(
                 partner = partner,
                 method = method,
                 amount = context.amount,
                 paymentData = CardMapper.buildTokenPaymentData(token, cvvVaultToken),
                 partnerData = RedirectionMapper.partnerDataFor(browser),
             )
+            return if (cvvVaultToken != null) withExternal3DS(item, context) else item
         }
 
         val vaultVendorTokenId = context.collected[COLLECTED_TOKEN] as? String
@@ -75,13 +79,37 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
         val bin = context.collected[COLLECTED_BIN] as? String
         val selectedNetwork = context.collected[COLLECTED_NETWORK] as? String
 
-        return ItemPayload(
+        val item = ItemPayload(
             partner = partner,
             method = method,
             amount = context.amount,
             paymentData = CardMapper.buildValidatePaymentData(vaultVendorTokenId, bin, selectedNetwork),
             partnerData = RedirectionMapper.partnerDataFor(browser),
         )
+        return withExternal3DS(item, context)
+    }
+
+    /**
+     * Web's `handleExternal3ds`, for an item carrying a fresh vault token: when the PSP has a
+     * device-data collection and the session leaves 3-D Secure to the PSP (not Purse, see
+     * `ThreeDsSettings.isPurseHosted`), `POST /3ds/init` with the item, run the PSP's collection,
+     * then send `/validate` with its result as `partner_data.session` and without
+     * `vault_vendor_token_id` — `/3ds/init` already took the token. Without the call, payline
+     * refuses the payment (`BAD_REQUEST`) and worldpay declines it (SDK-12584).
+     *
+     * A failed `/3ds/init` fails the attempt before `/validate`, as on web. A collection that finds
+     * nothing — no frame to run it in, a timeout, no message — still sends `/validate`, with
+     * `session: null`.
+     */
+    private suspend fun withExternal3DS(item: ItemPayload, context: PartnerUiContext): ItemPayload {
+        val fingerprint = External3DSRegistry.forPartner(partner.wireValue)?.fingerprint ?: return item
+        if (context.session.threeDsSettings?.isPurseHosted == true) return item
+        val init = context.api.init3DS(item.toJson())
+        val runner = context.collected[COLLECTED_THREEDS_RUNNER] as? ThreeDSRunner
+        val session = fingerprint.collect(init, runner)
+        item.paymentData.remove("vault_vendor_token_id")
+        item.partnerData.put("session", session ?: JSONObject.NULL)
+        return item
     }
 
     companion object {
@@ -90,5 +118,12 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
         const val COLLECTED_BIN = "cardBin"
         const val COLLECTED_NETWORK = "selected_network"
         const val COLLECTED_BROWSER = "cardBrowser"
+
+        /**
+         * The [ThreeDSRunner] the card form lends `preValidation` for a PSP's device-data collection.
+         * Not JSON, so the checkout's saved state drops it: after process death the collection is
+         * skipped (`session: null`), the frame it needs being gone with the Activity anyway.
+         */
+        internal const val COLLECTED_THREEDS_RUNNER = "cardThreeDSRunner"
     }
 }

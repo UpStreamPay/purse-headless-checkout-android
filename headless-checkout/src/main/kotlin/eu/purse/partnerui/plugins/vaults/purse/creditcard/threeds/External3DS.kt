@@ -1,0 +1,112 @@
+// Web: packages/partner-ui/src/plugins/vaults/vaultExtras.ts (`external3DS`) + types.ts
+// Same: per-PSP 3-D Secure step of a Purse-vault card on a session without Purse 3DS — a device-data
+//       collection between `/3ds/init` and `/validate` (`preValidate`), its result sent as
+//       `partner_data.session`.
+// Differs: keyed on the partner's wire value (every PSP here is `Partner.Other`); the browser half
+//          runs through a [ThreeDSRunner].
+package eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds
+
+import eu.purse.core.payload.Init3DSResult
+import java.util.Base64
+import org.json.JSONException
+import org.json.JSONObject
+
+/** What a PSP adds to the Purse-vault card flow for its own 3-D Secure. */
+internal class External3DS(
+    /** Web's `preValidate`: `/3ds/init`, then this collection, before `/validate`. */
+    val fingerprint: Fingerprint? = null,
+)
+
+/**
+ * A PSP's device-data collection. Gets the `/3ds/init` answer and a runner (absent when no card form
+ * is mounted to lend one); returns what `/validate` carries as `partner_data.session`, or `null`.
+ */
+internal fun interface Fingerprint {
+    suspend fun collect(init: Init3DSResult, runner: ThreeDSRunner?): String?
+}
+
+/** Web's `vaultExtras` mapping, reduced to the PSPs with an `external3DS`. */
+internal object External3DSRegistry {
+
+    private val byPartner: Map<String, External3DS> = mapOf(
+        "payline" to External3DS(fingerprint = Fingerprints.payline),
+        "centralpay" to External3DS(fingerprint = Fingerprints.centralpay),
+        "worldpay" to External3DS(fingerprint = Fingerprints.worldpay),
+    )
+
+    /** The PSP's 3DS step for [partnerWireValue], or `null` when its vault card has none. */
+    fun forPartner(partnerWireValue: String): External3DS? = byPartner[partnerWireValue]
+}
+
+/** The fingerprint PSPs of web's `vaultExtras`, each its `external3DS.preValidate`. */
+internal object Fingerprints {
+
+    /**
+     * Web's `paylineExternal3DS`: the 3DS Method in a hidden frame; the notification page's
+     * base64 message carrying `threeDSServerTransID` is the session, sent as received.
+     */
+    val payline = Fingerprint { init, runner ->
+        val request = methodCollection(init) ?: return@Fingerprint null
+        (runner?.collectInHiddenFrame(request, ::threeDSMethodNotification) as? HiddenFrameOutcome.Accepted)?.value
+    }
+
+    /**
+     * Web's `centralPayExternal3DS`: the same 3DS Method, waited for — message, the frame leaving its
+     * blank page (centralpay's notification answers 204, so no `load` follows), or the timeout — and
+     * its result discarded: `/validate` carries `session: null`.
+     */
+    val centralpay = Fingerprint { init, runner ->
+        val request = methodCollection(init)?.copy(listenForNavigation = true) ?: return@Fingerprint null
+        runner?.collectInHiddenFrame(request, ::threeDSMethodNotification)
+        null
+    }
+
+    /**
+     * Web's `worldpayExternal3DS`: Cardinal's device-data collection (`V1/Cruise/Collect`, a JWT);
+     * its message's `SessionId` is the session.
+     */
+    val worldpay = Fingerprint { init, runner ->
+        val request = methodCollection(init) ?: return@Fingerprint null
+        val outcome = runner?.collectInHiddenFrame(request) { cardinalMessage(it.data)?.optString("SessionId")?.ifEmpty { null } }
+        (outcome as? HiddenFrameOutcome.Accepted)?.value
+    }
+
+    /**
+     * The collection `/3ds/init` asked for: `logs.redirection_url` and the fields of
+     * `logs.redirection_json`. `null` — no collection, as web — when either is missing or the JSON
+     * does not parse.
+     */
+    fun methodCollection(init: Init3DSResult): HiddenFrameRequest? {
+        val url = init.logs?.optString("redirection_url").orEmpty()
+        val json = init.logs?.optString("redirection_json").orEmpty()
+        if (url.isEmpty() || json.isEmpty()) return null
+        val fields = try {
+            JSONObject(json)
+        } catch (_: JSONException) {
+            return null
+        }
+        return HiddenFrameRequest(url = url, fields = fields)
+    }
+
+    /**
+     * Web's default fingerprint extractor: a base64 JSON message with a `threeDSServerTransID` —
+     * the 3DS Method notification — is returned as is.
+     */
+    fun threeDSMethodNotification(message: FrameMessage): String? {
+        val decoded = try {
+            JSONObject(String(Base64.getDecoder().decode(message.data), Charsets.UTF_8))
+        } catch (_: IllegalArgumentException) {
+            return null
+        } catch (_: JSONException) {
+            return null
+        }
+        return message.data.takeIf { decoded.has("threeDSServerTransID") }
+    }
+
+    /** Web's `parseCardinalMessage`: Cardinal posts JSON (the host page stringifies an object). */
+    fun cardinalMessage(data: String): JSONObject? = try {
+        JSONObject(data)
+    } catch (_: JSONException) {
+        null
+    }
+}
