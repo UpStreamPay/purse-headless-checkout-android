@@ -177,9 +177,14 @@ abstract class PaymentCoordinator protected constructor(
         }
         when (outcome) {
             is RedirectDispatcher.Outcome.HookFailed -> {
+                // Nothing opened, and monitoring has the hook's error (CLIENT_HOOK_ERROR). /validate
+                // already answered, so the session is spent: a Failed would invite a retry the
+                // checkout refuses (SubmitBlocked). Like web, which logs the handler's throw and
+                // still resolves on the answer, the attempt concludes on it (SDK-12826).
+                Log.w(tag, "the onRedirection hook threw: ${outcome.error.message}")
                 submitting = false
                 behindConfirmation = null
-                fail(outcome.error)
+                listener.onOutcome(concludedOn(result, returnUrl = null))
             }
             RedirectDispatcher.Outcome.Delegated -> {
                 // The merchant's hook owns the page and its return: nothing comes back here. Like
@@ -214,7 +219,7 @@ abstract class PaymentCoordinator protected constructor(
     /**
      * The outcome of an attempt that ends on `/validate`'s [answer] while a page is still in front of
      * the shopper — the Purse confirmation page, or any redirect the merchant's `onRedirection` hook
-     * took over. A final answer (`SUCCESS`, `FAILED`, `ERROR`) is the outcome:
+     * took over or threw on. A final answer (`SUCCESS`, `FAILED`, `ERROR`) is the outcome:
      * [PaymentOutcome.Completed]. A pending one (`WAITING`, `UNCERTAIN`, unknown) is still a payment
      * in flight, never a cancel or a failure — the validation is spent — so it ends as
      * [PaymentOutcome.ReturnedFromRedirect], confirmed from the merchant's backend.

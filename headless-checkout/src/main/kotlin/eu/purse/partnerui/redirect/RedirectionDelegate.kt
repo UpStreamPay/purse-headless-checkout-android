@@ -23,8 +23,8 @@ interface RedirectionDelegate {
      * the coordinator ends the attempt at once on `/validate`'s answer (SDK-12826), and confirming a
      * pending one from its backend, once the shopper is back, is the merchant's; `false` to let the
      * SDK open its in-app WebView as usual.
-     * @throws Exception when the merchant hook failed — the SDK opens nothing and reports the
-     * failure to the element listener; the checkout itself stays usable.
+     * @throws Exception when the merchant hook failed — the SDK opens nothing, and the coordinator
+     * ends the attempt on `/validate`'s answer, which the session has already spent (SDK-12826).
      */
     suspend fun delegateRedirection(action: RedirectAction): Boolean = false
 

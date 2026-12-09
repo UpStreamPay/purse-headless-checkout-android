@@ -39,9 +39,10 @@ class PurseCheckoutHooks(
      * that answer is final, `PaymentOutcome.ReturnedFromRedirect` (no URL) while it is pending, never
      * `Canceled` or `Failed`. Confirming a pending one when the shopper is back is yours — see
      * [PurseHeadlessCheckout.paymentStatus]. Return `false` to let the SDK proceed as usual.
-     * **Throwing opens nothing**: the failure reaches the payment element's listener as an error
-     * (and monitoring as `HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR`), the split stays intact, and the
-     * shopper can submit again.
+     * **Throwing opens nothing**: the failure goes to monitoring as
+     * `HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR`, and since `/validate` has already answered — the
+     * session is spent, a new submit would be refused — the attempt ends on that answer as if the
+     * hook had taken the redirect (`Completed` or `ReturnedFromRedirect`), as web does.
      */
     val onRedirection: (suspend (action: RedirectAction) -> Boolean)? = null,
 )

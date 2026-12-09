@@ -228,6 +228,19 @@ class RedirectReturnOutcomeTest {
     }
 
     @Test
+    fun `a throwing hook opens nothing and ends on the validate answer, which the session already spent`() {
+        val throwing = PurseCheckoutHooks(onRedirection = { error("no browser available") })
+
+        val pending = payUntilRedirect(validate("WAITING", challengePage), hooks = throwing, untilOutcome = true)
+        assertEquals(null, pending.launched)
+        assertEquals("nothing was opened, so no requires-action", listOf("ReturnedFromRedirect"), pending.calls)
+
+        ValidateGuard.reset()
+        val confirmed = payUntilRedirect(validate("SUCCESS", confirmationPage), hooks = throwing, untilOutcome = true)
+        assertTrue("a settled payment is never reported as failed", (confirmed.outcomes.single() as PaymentOutcome.Completed).isSuccess)
+    }
+
+    @Test
     fun `a hook that declines leaves the SDK to open the page, with nothing reported until the return`() {
         val run = payUntilRedirect(validate("WAITING", challengePage), hooks = PurseCheckoutHooks(onRedirection = { false }))
 

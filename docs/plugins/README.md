@@ -120,9 +120,10 @@ before touching its launcher: the host's `RedirectionDelegate.delegateRedirectio
 `PurseHeadlessCheckout` wires to the merchant's `PurseCheckoutHooks.onRedirection`, web's
 `redirectionHandler` — gets first refusal. `true` means the merchant took the redirect over and the
 SDK opens nothing; `false` (the default, no hook) opens the shared in-app WebView; a hook that
-throws opens nothing either, and the coordinator reports `"onRedirection hook failed: …"` on the
-element listener and releases its re-entrancy guard so the shopper can submit again. Only the
-delegated and launched paths dispatch `PluginEvent.Redirect` / `onRequiresAction`.
+throws opens nothing either: monitoring gets `HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR`, and since the
+session is spent the coordinator ends the attempt on `/validate`'s answer, as for a delegated
+redirect below. Only the delegated and launched paths dispatch `PluginEvent.Redirect` /
+`onRequiresAction`.
 
 A delegated redirect has no return the SDK can see, so the coordinator concludes the attempt right
 after `onRequiresAction`, on `/validate`'s answer — web's submit resolves the same way, without

@@ -183,10 +183,10 @@ class RedirectionTelemetryTest {
     }
 
     @Test
-    fun `a failing hook opens nothing and logs no redirection`() {
+    fun `a failing hook opens nothing, logs no redirection and ends on the validate answer`() {
         val run = pay(refused(failureUrl), hooks = PurseCheckoutHooks(onRedirection = { error("no browser available") }))
 
-        assertEquals("Failed", run.ending)
+        assertEquals("the refusal stands, not a Failed that invites a refused retry", "Completed", run.ending)
         assertNull(run.launched)
         assertTrue(redirections().isEmpty())
         assertTrue(events.any { it.code == CheckoutEventCode.HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR })
