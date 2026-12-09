@@ -2102,8 +2102,10 @@ public abstract class eu/purse/partnerui/PaymentCoordinator {
 	public static final field $stable I
 	protected fun <init> (Lkotlinx/coroutines/CoroutineScope;Leu/purse/partnerui/PaymentElementListener;)V
 	protected final fun attach (Leu/purse/partnerui/PluginHost;)V
+	protected fun beforeRedirection (Leu/purse/core/payload/ValidationResult;Leu/purse/partnerui/PluginHost;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	protected final fun cancel ()V
 	protected final fun capture (Leu/purse/partnerui/PluginHost;)V
+	protected final fun continueToRedirection (Ljava/lang/String;)V
 	protected final fun dispatch (Leu/purse/partnerui/PluginEvent;)V
 	protected final fun fail (Ljava/lang/String;)V
 	protected final fun fail (Ljava/lang/Throwable;)V
