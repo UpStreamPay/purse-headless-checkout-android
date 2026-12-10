@@ -22,6 +22,20 @@ data class ValidationResult(
     /** Web treats `global_status === SUCCESS` as the go-ahead for post-validation. */
     val isSuccess: Boolean get() = status == PaymentStatus.SUCCESS
 
+    /**
+     * `results[].plugin_result.logs` of the item for [partner] / [method], or `null` — where a PSP
+     * leaves what the client's next step needs (a 3-D Secure challenge form, Lyra's
+     * `authenticationUrl`). Web's `getPartnerMethodFromList(…).plugin_result.logs`.
+     */
+    internal fun pluginLogs(partner: String, method: String): JSONObject? {
+        val results = raw.optJSONArray("results") ?: return null
+        return (0 until results.length())
+            .mapNotNull { results.optJSONObject(it) }
+            .firstOrNull { it.optString("partner") == partner && it.optString("method") == method }
+            ?.optJSONObject("plugin_result")
+            ?.optJSONObject("logs")
+    }
+
     data class Redirection(
         val shouldSubmitWidget: Boolean,
         val url: String?,

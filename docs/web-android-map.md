@@ -50,6 +50,7 @@ adds or removes a divergence.
 | `plugins/partners/paypal/wallet` | `plugins/partners/paypal/wallet/*` (module `:partner-paypal`, artifact `headless-checkout-paypal`) | JS popup → PayPal Android SDK; optional artifact |
 | `plugins/partners/paypal/bnpl` `ensureClientCompatibility` + `getEligibilityCheck` (`item-factory/primaries.ts`) | `RedirectionPlugin.ensureClientCompatibility` + `PurseHeadlessCheckout.runEligibilityChecks` | probe only; the popup plugin is not ported |
 | `plugins/vaults/purse/creditcard` + `generics/hostedfields` | `plugins/vaults/purse/creditcard/*` | iframes → SecureFields Android |
+| `plugins/vaults/vaultExtras.ts` `external3DS` (+ `libs/3ds-fingerprinting`, `nca-3ds`, `3ds-in-document`, `generics/lyra/external3DS`) | `plugins/vaults/purse/creditcard/threeds/*`, `PaymentCoordinator.beforeRedirection` | iframes in the page → an off-screen WebView and `ThreeDSChallengeActivity`; no `delegate3DSChallenge` popup (SDK-12710) |
 
 ## Vocabulary
 

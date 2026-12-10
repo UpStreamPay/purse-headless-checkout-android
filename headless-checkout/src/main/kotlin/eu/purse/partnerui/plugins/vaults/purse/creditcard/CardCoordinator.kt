@@ -1,7 +1,8 @@
 // Web: packages/partner-ui/src/plugins/vaults/purse/creditcard + generics/hostedfields
 // Same: fresh card / token with CVV (`cvvOnly`) / token without CVV; tokenize, then /validate.
 // Differs: SecureFields Android (Compose) instead of iframes; the form's validity is pushed into
-//          the checkout through `PluginHost.setFulfilled` rather than refused at `setAsPrimarySource`.
+//          the checkout through `PluginHost.setFulfilled` rather than refused at `setAsPrimarySource`;
+//          the PSP's 3-D Secure step after /validate (bridge `postValidate`) opens its own Activity.
 package eu.purse.partnerui.plugins.vaults.purse.creditcard
 
 import android.content.Context
@@ -16,15 +17,23 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import eu.purse.core.environment.PurseEnvironment
+import eu.purse.core.payload.ValidationResult
 import eu.purse.partnerui.CardFormTexts
 import eu.purse.partnerui.PayToken
 import eu.purse.partnerui.PaymentCoordinator
 import eu.purse.partnerui.PaymentElementListener
+import eu.purse.partnerui.PaymentOutcome
 import eu.purse.partnerui.PluginEvent
 import eu.purse.partnerui.PluginHost
 import eu.purse.partnerui.PurseTheme
 import eu.purse.partnerui.ThemeValues
 import eu.purse.partnerui.plugins.generics.redirection.RedirectionMapper
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.AfterValidate
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.External3DSRegistry
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSChallenge
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSChallengeContract
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSChallengeResult
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.WebViewThreeDSRunner
 import eu.purse.partnerui.redirect.RedirectionCheckoutContract
 import eu.purse.securefields.SecureFieldsAndroid
 import eu.purse.securefields.SecureFieldsListener
@@ -109,6 +118,8 @@ fun rememberCardCoordinator(host: PluginHost, listener: PaymentElementListener):
     }
     val redirectLauncher = rememberLauncherForActivityResult(RedirectionCheckoutContract()) { coordinator.onRedirectReturn(it) }
     coordinator.launchRedirect = { action -> redirectLauncher.launch(action) }
+    val challengeLauncher = rememberLauncherForActivityResult(ThreeDSChallengeContract()) { coordinator.onThreeDSChallengeReturn(it) }
+    coordinator.launchChallenge = { challenge -> challengeLauncher.launch(challenge) }
 
     DisposableEffect(sdk, coordinator) {
         if (mode == CardCoordinator.Mode.TOKEN_NO_CVV) {
@@ -215,6 +226,12 @@ class CardCoordinator internal constructor(
      */
     fun errorMessage(field: CardField): String? = fieldTracker.errorMessage(field)
 
+    /** Opens a PSP's 3-D Secure step ([ThreeDSChallengeContract]); set by [rememberCardCoordinator]. */
+    internal var launchChallenge: ((ThreeDSChallenge) -> Unit)? = null
+
+    /** The redirection the open 3-D Secure step leads to — for a step that ends without a result. */
+    private var challengeNextUrl: String? = null
+
     /** Which co-badged brand to submit as: SecureFields' BIN detection, or the shopper's choice. */
     internal var selectedBrand: Brand? by mutableStateOf(null)
 
@@ -284,6 +301,54 @@ class CardCoordinator internal constructor(
     }
 
     /**
+     * Web's bridge `postValidate` with a `vaultExtras` `get3DSRedirection`: after a SUCCESS
+     * `/validate` on a session without Purse 3DS, the PSP's visible 3-D Secure step (Lyra's
+     * `KrAuthenticate`, axepta's 3DS Method and challenge), then `redirection.url`. Any other answer —
+     * a failure, Purse 3DS, a PSP or an answer with no step — follows the redirection as usual.
+     */
+    override suspend fun beforeRedirection(result: ValidationResult, host: PluginHost): Boolean {
+        val step = External3DSRegistry.challengeAfter(result, host.buildContext(), WebViewThreeDSRunner(androidContext))
+            ?: return false
+        val challenge = when (step) {
+            is AfterValidate.Continue -> {
+                continueToRedirection(step.nextUrl)
+                return true
+            }
+            is AfterValidate.Show -> step.challenge
+        }
+        val nextUrl = challenge.nextUrl
+        try {
+            (launchChallenge ?: error("no launcher wired"))(challenge)
+        } catch (e: Exception) {
+            // The step could not open: as web after a failed step, on to the redirection — the
+            // answer is no longer /validate's to settle, a hidden part may already have run.
+            Log.w(tag, "the 3-D Secure step did not open: ${e.message}")
+            continueToRedirection(nextUrl)
+            return true
+        }
+        challengeNextUrl = nextUrl
+        listener.onRequiresAction()
+        return true
+    }
+
+    /**
+     * Back from the PSP's 3-D Secure step, however it ended: on to the redirection, where the server
+     * settles the payment. A step that returned nothing (its Activity lost) still continues, to the
+     * URL this coordinator kept — or, recreated meanwhile, ends as a redirect cut short.
+     */
+    internal fun onThreeDSChallengeReturn(result: ThreeDSChallengeResult?) {
+        val nextUrl = result?.nextUrl ?: challengeNextUrl
+        challengeNextUrl = null
+        Log.d(tag, "3-D Secure step ended: ${result?.ending}")
+        if (nextUrl != null) {
+            continueToRedirection(nextUrl)
+        } else {
+            submitting = false
+            listener.onOutcome(PaymentOutcome.ReturnedFromRedirect(null))
+        }
+    }
+
+    /**
      * Hands `preValidation` what it needs, then `/validate`. The browser block is read at submit, in
      * every [Mode]: a 3-D Secure challenge renders in [RedirectionCheckoutContract]'s WebView, the
      * same surface the redirection template describes.
@@ -293,6 +358,7 @@ class CardCoordinator internal constructor(
         cardHost.setCollected(
             buildMap {
                 put(CardPlugin.COLLECTED_BROWSER, browser)
+                put(CardPlugin.COLLECTED_THREEDS_RUNNER, WebViewThreeDSRunner(androidContext))
                 if (tokenized != null) {
                     put(CardPlugin.COLLECTED_TOKEN, tokenized.vaultFormToken)
                     put(CardPlugin.COLLECTED_BIN, tokenized.card?.bin)

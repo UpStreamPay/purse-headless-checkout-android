@@ -59,6 +59,18 @@ abstract class PaymentCoordinator protected constructor(
      */
     private var behindConfirmation: ValidationResult? = null
 
+    /**
+     * Set when the redirect being followed comes after a step past `/validate` (a PSP's own 3-D
+     * Secure, see [continueToRedirection]): `/validate`'s answer predates the authentication, so it
+     * no longer decides the payment, and however the page ends — returned, closed, failed to open —
+     * the attempt ends as [PaymentOutcome.ReturnedFromRedirect], confirmed from the merchant's
+     * backend. Never [PaymentOutcome.Canceled]: the validation is spent.
+     */
+    private var pastValidation = false
+
+    /** A redirect whose end concludes the attempt whatever the page does — see [concludeBehindConfirmation]. */
+    private val concludesOnReturn: Boolean get() = behindConfirmation != null || pastValidation
+
     protected abstract val tag: String
 
     /** Bind [host] for the next payment and clear a previous attempt's state. */
@@ -66,6 +78,7 @@ abstract class PaymentCoordinator protected constructor(
         this.host = host
         submitting = false
         behindConfirmation = null
+        pastValidation = false
     }
 
     /**
@@ -84,6 +97,33 @@ abstract class PaymentCoordinator protected constructor(
 
     /** Whether a redirect `/validate` returned is a real next step. PayPal drops its echoed approval URL. */
     protected open fun shouldFollow(action: RedirectAction): Boolean = true
+
+    /**
+     * A step of the subclass's own between `/validate` and its redirection — a PSP's 3-D Secure.
+     * Return `true` to take the attempt over: it then ends through [continueToRedirection]. `false`
+     * (the default) follows the answer as usual.
+     */
+    protected open suspend fun beforeRedirection(result: ValidationResult, host: PluginHost): Boolean = false
+
+    /**
+     * After a step [beforeRedirection] took over: send the shopper to [url], `/validate`'s
+     * `redirection.url`, through the usual redirect flow (the merchant's `onRedirection` hook first).
+     * The payment is decided there, so the attempt ends as [PaymentOutcome.ReturnedFromRedirect].
+     */
+    protected fun continueToRedirection(url: String) {
+        val host = host ?: return
+        scope.launch {
+            pastValidation = true
+            try {
+                follow(RedirectAction.Get(url).withReturnUrlPrefix(host.redirectionReturnUrl), result = null, host)
+            } catch (e: Exception) {
+                // The validation is spent and the authentication ran: never a failed attempt.
+                Log.w(tag, "the redirection after the 3-D Secure step did not open: ${e.message}")
+                submitting = false
+                concludeBehindConfirmation(returnUrl = null)
+            }
+        }
+    }
 
     /** `/validate` answered without a redirect. */
     protected open fun onSettled(result: ValidationResult) {
@@ -159,6 +199,7 @@ abstract class PaymentCoordinator protected constructor(
             partnerWireValue = partner,
             methodWireValue = method,
         )?.let { listener.onPaymentId(it) }
+        if (beforeRedirection(result, host)) return
         val action = RedirectionResolver.resolve(
             validateResponse = result.raw,
             partnerWireValue = partner,
@@ -170,7 +211,15 @@ abstract class PaymentCoordinator protected constructor(
             onSettled(result)
             return
         }
-        behindConfirmation = result.takeIf { action.isPurseConfirmationPage() }
+        follow(action, result, host)
+    }
+
+    /**
+     * Open [action]: the merchant's hook first, then the SDK's WebView. [result] is the `/validate`
+     * answer the redirect follows, `null` past a step of the subclass's ([continueToRedirection]).
+     */
+    private suspend fun follow(action: RedirectAction, result: ValidationResult?, host: PluginHost) {
+        behindConfirmation = result?.takeIf { action.isPurseConfirmationPage() }
         // The merchant's onRedirection hook goes first (web's redirectionHandler); the SDK's WebView
         // opens only when the hook declines.
         val outcome = try {
@@ -180,7 +229,7 @@ abstract class PaymentCoordinator protected constructor(
         } catch (e: Exception) {
             // The WebView could not open. Behind the confirmation page that changes nothing: the
             // payment already went through /validate, so never report it as a failed attempt.
-            if (behindConfirmation == null) throw e
+            if (!concludesOnReturn) throw e
             Log.w(tag, "the confirmation page did not open: ${e.message}")
             submitting = false
             concludeBehindConfirmation(returnUrl = null)
@@ -191,25 +240,27 @@ abstract class PaymentCoordinator protected constructor(
                 // Nothing opened, and monitoring has the hook's error (CLIENT_HOOK_ERROR). /validate
                 // already answered, so the session is spent: a Failed would invite a retry the
                 // checkout refuses (SubmitBlocked). Like web, which logs the handler's throw and
-                // still resolves on the answer, the attempt concludes on it (SDK-12826).
-                // The guard stays up until the next attach(): a later tap would only be refused.
+                // still resolves on the answer, the attempt concludes on it (SDK-12826) — past a
+                // PSP 3-D Secure step, as a return (see concludedOn). The guard stays up until the next attach(): a later tap would only be refused.
                 Log.w(tag, "the onRedirection hook threw: ${outcome.error.message}")
                 behindConfirmation = null
+                pastValidation = false
                 listener.onOutcome(concludedOn(result, returnUrl = null))
             }
             RedirectDispatcher.Outcome.Delegated -> {
                 // The merchant's hook owns the page and its return: nothing comes back here. Like
                 // web, whose submit resolves on /validate's answer without waiting for its
-                // redirectionHandler, the attempt concludes now on that answer (SDK-12826). The
-                // guard stays up until the next attach(): the session is spent, a later tap would
+                // redirectionHandler, the attempt concludes now on that answer (SDK-12826) — past a
+                // PSP 3-D Secure step, as a return (see concludedOn). The guard stays up until the next attach(): the session is spent, a later tap would
                 // only be refused (SubmitBlocked), so it is absorbed as before.
                 behindConfirmation = null
+                pastValidation = false
                 dispatch(PluginEvent.Redirect)
                 listener.onRequiresAction()
                 listener.onOutcome(concludedOn(result, returnUrl = null))
             }
             RedirectDispatcher.Outcome.Launched -> {
-                if (launchRedirect == null && behindConfirmation != null) {
+                if (launchRedirect == null && concludesOnReturn) {
                     // No launcher wired: no page opened and no return will come — conclude now.
                     submitting = false
                     concludeBehindConfirmation(returnUrl = null)
@@ -223,9 +274,11 @@ abstract class PaymentCoordinator protected constructor(
 
     /** End an attempt whose `/validate` sent the shopper through the Purse confirmation page: see [concludedOn]. */
     private fun concludeBehindConfirmation(returnUrl: String?) {
-        val answer = behindConfirmation ?: return
+        val answer = behindConfirmation
+        val afterStep = pastValidation
         behindConfirmation = null
-        listener.onOutcome(concludedOn(answer, returnUrl))
+        pastValidation = false
+        if (answer != null || afterStep) listener.onOutcome(concludedOn(answer, returnUrl))
     }
 
     /**
@@ -234,10 +287,16 @@ abstract class PaymentCoordinator protected constructor(
      * took over or threw on. A final answer (`SUCCESS`, `FAILED`, `ERROR`) is the outcome:
      * [PaymentOutcome.Completed]. A pending one (`WAITING`, `UNCERTAIN`, unknown) is still a payment
      * in flight, never a cancel or a failure — the validation is spent — so it ends as
-     * [PaymentOutcome.ReturnedFromRedirect], confirmed from the merchant's backend.
+     * [PaymentOutcome.ReturnedFromRedirect], confirmed from the merchant's backend. No [answer] past a
+     * step after `/validate` ([pastValidation], a PSP's 3-D Secure): the answer predates the
+     * authentication and settles nothing, so the attempt ends as [PaymentOutcome.ReturnedFromRedirect].
      */
-    private fun concludedOn(answer: ValidationResult, returnUrl: String?): PaymentOutcome =
-        if (answer.status in FINAL_STATUSES) PaymentOutcome.Completed(answer) else PaymentOutcome.ReturnedFromRedirect(returnUrl)
+    private fun concludedOn(answer: ValidationResult?, returnUrl: String?): PaymentOutcome =
+        if (answer != null && answer.status in FINAL_STATUSES) {
+            PaymentOutcome.Completed(answer)
+        } else {
+            PaymentOutcome.ReturnedFromRedirect(returnUrl)
+        }
 
     /**
      * The shopper is back from the redirect WebView. `Approved` only means they came back
@@ -255,7 +314,7 @@ abstract class PaymentCoordinator protected constructor(
     @InternalPurseApi
     fun onRedirectReturn(result: RedirectionCheckoutResult) {
         submitting = false
-        if (behindConfirmation != null) {
+        if (concludesOnReturn) {
             concludeBehindConfirmation((result as? RedirectionCheckoutResult.Approved)?.returnUrl)
             return
         }
