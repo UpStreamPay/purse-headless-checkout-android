@@ -17,6 +17,10 @@ updates:
   # as PRs, so CI's 16 KB alignment audit and the minified demo build vet them before merge.
   - package-ecosystem: gradle
     directory: /
+    # CodeQL cannot compile Kotlin 2.5 yet (supported up to 2.4.x): drop this once it can.
+    ignore:
+      - dependency-name: "org.jetbrains.kotlin*"
+        versions: [">= 2.5.0"]
     registries:
       - klarna
     schedule:
