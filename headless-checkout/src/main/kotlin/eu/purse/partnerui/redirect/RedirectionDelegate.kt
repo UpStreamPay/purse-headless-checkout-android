@@ -4,6 +4,9 @@
 package eu.purse.partnerui.redirect
 
 import eu.purse.core.InternalPurseApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * The merchant's chance to take a redirect over — the seam through which `:headless-checkout`
@@ -19,11 +22,12 @@ interface RedirectionDelegate {
     /**
      * Offer [action] to the merchant.
      *
-     * @return `true` when the merchant handled the redirect itself — the SDK then opens **nothing**
-     * and the merchant owns confirming the outcome (from its backend, on return); `false` to
-     * let the SDK open its in-app WebView as usual.
-     * @throws Exception when the merchant hook failed — the SDK opens nothing and reports the
-     * failure to the element listener; the checkout itself stays usable.
+     * @return `true` when the merchant handled the redirect itself — the SDK then opens **nothing**,
+     * the coordinator ends the attempt at once on `/validate`'s answer (SDK-12826), and confirming a
+     * pending one from its backend, once the shopper is back, is the merchant's; `false` to let the
+     * SDK open its in-app WebView as usual.
+     * @throws Exception when the merchant hook failed — the SDK opens nothing, and the coordinator
+     * ends the attempt on `/validate`'s answer, which the session has already spent (SDK-12826).
      */
     suspend fun delegateRedirection(action: RedirectAction): Boolean = false
 
@@ -46,7 +50,7 @@ interface RedirectionDelegate {
 internal object RedirectDispatcher {
 
     sealed interface Outcome {
-        /** The merchant took the redirect over — nothing more to do here. */
+        /** The merchant took the redirect over: nothing to launch, and no return will come — the caller concludes now. */
         data object Delegated : Outcome
 
         /** The SDK's own launcher was invoked (or would have been, had one been wired). */
@@ -63,6 +67,11 @@ internal object RedirectDispatcher {
     ): Outcome {
         val handled = try {
             delegate.delegateRedirection(action)
+        } catch (e: CancellationException) {
+            // Our own scope cancelled: rethrown. A cancellation inside the hook (its own
+            // withTimeout, a job it cancelled) is a failed hook like any other throw.
+            currentCoroutineContext().ensureActive()
+            return Outcome.HookFailed(e)
         } catch (e: Exception) {
             return Outcome.HookFailed(e)
         }

@@ -17,7 +17,8 @@ sealed class PaymentOutcome {
 
     /**
      * `/validate` answered without a redirect, or with a final status and Purse's own confirmation
-     * page, which the SDK follows before reporting this (SDK-12583 #12). [status] is the Payment API's verdict —
+     * page, which the SDK follows before reporting this (SDK-12583 #12), or with a final status and a
+     * redirect the merchant's `onRedirection` hook took over (SDK-12826). [status] is the Payment API's verdict —
      * [PaymentStatus.SUCCESS] is a payment, anything else a refusal or an error the API reported.
      */
     data class Completed(val result: ValidationResult) : PaymentOutcome() {
@@ -35,6 +36,11 @@ sealed class PaymentOutcome {
      * page receives (`authorization_status`, `payment_id`) — the same as web's merchant page gets.
      * The SDK does not verify that token: forward it to your backend, or read the session there,
      * before showing a result. `null` when the redirect was cut short by process death.
+     *
+     * Also how an attempt ends, at once and with a `null` [returnUrl], when the merchant's
+     * `onRedirection` hook took a redirect over while `/validate`'s answer was still pending
+     * (`WAITING`, `UNCERTAIN`): the shopper is on the merchant's page, and the merchant confirms the
+     * outcome from its backend (SDK-12826).
      */
     data class ReturnedFromRedirect(val returnUrl: String? = null) : PaymentOutcome()
 

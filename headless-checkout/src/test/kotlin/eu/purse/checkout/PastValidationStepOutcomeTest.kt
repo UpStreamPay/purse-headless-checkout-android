@@ -67,13 +67,17 @@ class PastValidationStepOutcomeTest {
     private val confirmationPage = "https://api.purse-test.tech/api/v2/client-sessions/session-pp/redirection"
     private val merchantReturn = "https://merchant.example.com/return?purse-redirection-data=eyJhbGciOiJIUzI1NiJ9.e30.sig"
 
-    private fun payThroughStep(launcher: ((RedirectAction) -> Unit)? = {}): Run = FakePaymentApi().use { api ->
+    private fun payThroughStep(
+        launcher: ((RedirectAction) -> Unit)? = {},
+        hooks: PurseCheckoutHooks? = null,
+    ): Run = FakePaymentApi().use { api ->
         api.respond("init", """{ "status": { "state": "SUCCESS" }, "step_id": 31, "plugin_result": { "logs": {} } }""")
         api.respond("validate", """{"global_status":"SUCCESS","results":[],"redirection":{"url":"$confirmationPage"}}""")
         val checkout = PurseHeadlessCheckout.init(
             CheckoutTestSessions.widgetData(CheckoutTestSessions.paypalTokenSessionJson(), api.apiRoot),
             datetimeChecker = ServerDatetimeChecker(fetchServerTime = { throw PaymentApiException("offline") }),
             watchdogIntervalMs = 60_000,
+            hooks = hooks,
         )
         val token = checkout.paymentTokens.value.single { it.id == "pp-1" }
         checkout.setPrimaryToken(token)
@@ -152,5 +156,20 @@ class PastValidationStepOutcomeTest {
         val throwing = payThroughStep(launcher = { error("no Activity to handle it") })
         throwing.coordinator.stepEnded(confirmationPage)
         assertTrue(throwing.awaitOutcome() is PaymentOutcome.ReturnedFromRedirect)
+    }
+
+    // /validate answered SUCCESS before the step: concluding on it would wrongly report Completed.
+    @Test
+    fun `past the step, a redirection the onRedirection hook takes over or throws on ends as a return, not the validate answer`() {
+        val delegated = payThroughStep(hooks = PurseCheckoutHooks(onRedirection = { true }))
+        delegated.coordinator.stepEnded(confirmationPage)
+        assertNull((delegated.awaitOutcome() as PaymentOutcome.ReturnedFromRedirect).returnUrl)
+        assertTrue("the hook owns the page: the SDK opens nothing", !delegated.launched.isCompleted)
+
+        ValidateGuard.reset()
+        val throwing = payThroughStep(hooks = PurseCheckoutHooks(onRedirection = { error("no browser available") }))
+        throwing.coordinator.stepEnded(confirmationPage)
+        assertNull((throwing.awaitOutcome() as PaymentOutcome.ReturnedFromRedirect).returnUrl)
+        assertTrue("nothing opened", !throwing.launched.isCompleted)
     }
 }

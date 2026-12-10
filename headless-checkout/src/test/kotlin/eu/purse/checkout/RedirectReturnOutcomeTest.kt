@@ -9,12 +9,18 @@ import eu.purse.partnerui.PaymentElementListener
 import eu.purse.partnerui.PaymentOutcome
 import eu.purse.partnerui.PluginHost
 import eu.purse.partnerui.redirect.RedirectAction
+import eu.purse.partnerui.redirect.RedirectDispatcher
 import eu.purse.partnerui.redirect.RedirectionCheckoutResult
+import eu.purse.partnerui.redirect.RedirectionDelegate
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -48,20 +54,38 @@ class RedirectReturnOutcomeTest {
 
         fun pay(host: PluginHost) {
             attach(host)
+            submitting = true // as every coordinator's submit() does
             capture(host)
+        }
+
+        /** A second tap on the same attempt: `true` when it went through to `/validate`. */
+        fun tapAgain(): Boolean {
+            val bound = host ?: return false
+            if (submitting) return false
+            submitting = true
+            capture(bound)
+            return true
         }
     }
 
-    private class Run(val coordinator: TestCoordinator, val launched: RedirectAction?, val outcomes: List<PaymentOutcome>)
+    private class Run(
+        val coordinator: TestCoordinator,
+        val launched: RedirectAction?,
+        val outcomes: List<PaymentOutcome>,
+        /** Every listener call in order: `"requiresAction"` or the outcome's class name. */
+        val calls: List<String>,
+    )
 
     /**
      * Pays the PayPal token against [validate] and waits for the redirect to be launched (or for an
      * outcome, when nothing could open). [launcher] stands in for the Activity-result launcher.
+     * With [untilOutcome], waits for an outcome even past `onRequiresAction`.
      */
     private fun payUntilRedirect(
         validate: String,
         hooks: PurseCheckoutHooks? = null,
         launcher: ((RedirectAction) -> Unit)? = {},
+        untilOutcome: Boolean = false,
     ): Run = FakePaymentApi().use { api ->
         api.respond("init", """{ "status": { "state": "SUCCESS" }, "step_id": 31, "plugin_result": { "logs": {} } }""")
         api.respond("validate", validate)
@@ -75,16 +99,19 @@ class RedirectReturnOutcomeTest {
         checkout.setPrimaryToken(token)
 
         val outcomes = CopyOnWriteArrayList<PaymentOutcome>()
+        val calls = CopyOnWriteArrayList<String>()
         val settledOrWaiting = CompletableDeferred<Unit>()
         val coordinator = TestCoordinator(
             scope,
             object : PaymentElementListener {
                 override fun onRequiresAction() {
-                    settledOrWaiting.complete(Unit)
+                    calls += "requiresAction"
+                    if (!untilOutcome) settledOrWaiting.complete(Unit)
                 }
 
                 override fun onOutcome(outcome: PaymentOutcome) {
                     outcomes += outcome
+                    calls += outcome::class.simpleName.orEmpty()
                     settledOrWaiting.complete(Unit)
                 }
             },
@@ -98,7 +125,7 @@ class RedirectReturnOutcomeTest {
         }
         coordinator.pay(checkout.host(token))
         runBlocking { withTimeout(10_000) { settledOrWaiting.await() } }
-        Run(coordinator, launched, outcomes)
+        Run(coordinator, launched, outcomes, calls)
     }
 
     private fun validate(status: String, url: String) = """{"global_status":"$status","results":[],"redirection":{"url":"$url"}}"""
@@ -165,16 +192,116 @@ class RedirectReturnOutcomeTest {
     }
 
     @Test
-    fun `a confirmation page the merchant hook took over leaves no settled answer behind`() {
+    fun `a confirmation page the merchant hook took over concludes at once and leaves no settled answer behind`() {
         val run = payUntilRedirect(
             validate("SUCCESS", confirmationPage),
             hooks = PurseCheckoutHooks(onRedirection = { true }),
+            untilOutcome = true,
         )
         assertEquals("the SDK opened nothing", null, run.launched)
+        assertTrue((run.outcomes.single() as PaymentOutcome.Completed).isSuccess)
 
         // A stray return through the SDK's own launcher is a plain return, never a replayed Completed.
         run.coordinator.onRedirectReturn(RedirectionCheckoutResult.Approved(merchantReturn))
+        assertEquals(2, run.outcomes.size)
+        assertTrue(run.outcomes.last() is PaymentOutcome.ReturnedFromRedirect)
+    }
+
+    // SDK-12826: a redirect the merchant's onRedirection hook takes over ends the attempt at once on
+    // /validate's answer — web's submit resolves without waiting for its redirectionHandler.
+
+    private fun delegated(validate: String) = payUntilRedirect(
+        validate,
+        hooks = PurseCheckoutHooks(onRedirection = { true }),
+        untilOutcome = true,
+    )
+
+    @Test
+    fun `a pending answer behind a redirect the hook took over ends at once as a return without URL`() {
+        val run = delegated(validate("WAITING", challengePage))
+
+        assertEquals("the SDK opened nothing", null, run.launched)
+        assertEquals("requires action first, then the outcome", listOf("requiresAction", "ReturnedFromRedirect"), run.calls)
+        assertEquals(null, (run.outcomes.single() as PaymentOutcome.ReturnedFromRedirect).returnUrl)
+    }
+
+    @Test
+    fun `an uncertain answer behind a redirect the hook took over is never a refusal, a failure or a cancel`() {
+        val run = delegated(validate("UNCERTAIN", challengePage))
+
         assertTrue(run.outcomes.single() is PaymentOutcome.ReturnedFromRedirect)
+    }
+
+    @Test
+    fun `a final answer behind a redirect the hook took over is the outcome`() {
+        val paid = delegated(validate("SUCCESS", challengePage))
+        assertEquals(listOf("requiresAction", "Completed"), paid.calls)
+        assertTrue((paid.outcomes.single() as PaymentOutcome.Completed).isSuccess)
+
+        ValidateGuard.reset()
+        val refused = delegated(validate("FAILED", challengePage))
+        assertEquals(PaymentStatus.FAILED, (refused.outcomes.single() as PaymentOutcome.Completed).status)
+    }
+
+    @Test
+    fun `a throwing hook opens nothing and ends on the validate answer, which the session already spent`() {
+        val throwing = PurseCheckoutHooks(onRedirection = { error("no browser available") })
+
+        val pending = payUntilRedirect(validate("WAITING", challengePage), hooks = throwing, untilOutcome = true)
+        assertEquals(null, pending.launched)
+        assertEquals("nothing was opened, so no requires-action", listOf("ReturnedFromRedirect"), pending.calls)
+
+        ValidateGuard.reset()
+        val confirmed = payUntilRedirect(validate("SUCCESS", confirmationPage), hooks = throwing, untilOutcome = true)
+        assertTrue("a settled payment is never reported as failed", (confirmed.outcomes.single() as PaymentOutcome.Completed).isSuccess)
+    }
+
+    @Test
+    fun `a second tap after a delegated or failed hook is absorbed, never a refused submit`() {
+        val delegatedRun = delegated(validate("WAITING", challengePage))
+        assertEquals("the spent session keeps the guard up", false, delegatedRun.coordinator.tapAgain())
+
+        ValidateGuard.reset()
+        val threw = payUntilRedirect(
+            validate("WAITING", challengePage),
+            hooks = PurseCheckoutHooks(onRedirection = { error("no browser available") }),
+            untilOutcome = true,
+        )
+        assertEquals(false, threw.coordinator.tapAgain())
+        assertEquals(1, threw.outcomes.size)
+    }
+
+    @Test
+    fun `a cancellation inside the hook is a failed hook, the scope's own is rethrown`() {
+        runBlocking {
+            val ownTimeout = object : RedirectionDelegate {
+                override suspend fun delegateRedirection(action: RedirectAction): Boolean =
+                    throw CancellationException("the hook's own withTimeout")
+            }
+            val failed = RedirectDispatcher.dispatch(RedirectAction.Get(challengePage), ownTimeout, launch = null)
+            assertTrue("the attempt still concludes", failed is RedirectDispatcher.Outcome.HookFailed)
+
+            val started = CompletableDeferred<Unit>()
+            var outcome: RedirectDispatcher.Outcome? = null
+            val waiting = object : RedirectionDelegate {
+                override suspend fun delegateRedirection(action: RedirectAction): Boolean {
+                    started.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+            val job = launch { outcome = RedirectDispatcher.dispatch(RedirectAction.Get(challengePage), waiting, launch = null) }
+            started.await()
+            job.cancelAndJoin()
+            assertEquals("the scope's cancellation reports nothing", null, outcome)
+        }
+    }
+
+    @Test
+    fun `a hook that declines leaves the SDK to open the page, with nothing reported until the return`() {
+        val run = payUntilRedirect(validate("WAITING", challengePage), hooks = PurseCheckoutHooks(onRedirection = { false }))
+
+        assertEquals(RedirectAction.Get(challengePage), run.launched)
+        assertTrue(run.outcomes.isEmpty())
     }
 
     @Test

@@ -304,8 +304,9 @@ rename/delete), keeping a temporary gift card (`registerSecondary`, registration
 its `/validate` item) and host-registrable issuer configs (`SecondaryConfigs.register`,
 `pollForToken` / `classifyInitError` hooks); merchant hooks
 (`onBeforeValidate` / `onAfterValidate` / `onRedirection` — the last is web's `redirectionHandler`,
-threaded to every coordinator through the `RedirectionDelegate` seam on its host; a throwing hook
-surfaces as a typed `HookFailed` without moving the split or the session state); locale-aware
+threaded to every coordinator through the `RedirectionDelegate` seam on its host; a throwing
+`onBeforeValidate` surfaces as a typed `HookFailed` without moving the split or the session state,
+a throwing `onRedirection` ends the attempt on `/validate`'s answer); locale-aware
 overridable card-form texts (`CardFormTexts`, one `FieldTexts` per field: label / placeholder / help
 text / required and format errors, web's `hostedForm` translations as defaults) + a `PurseTheme` with
 web's scopes (`global` / `input` / `label` / `helperText`, `:focus` / `:invalid` / `:valid` variants)

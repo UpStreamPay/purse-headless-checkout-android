@@ -2,7 +2,8 @@
 // Same: `/validate` through the checkout, then web's `manageRedirection` on the answer.
 // Differs: Activity-result launchers and an in-app WebView stand in for page navigation; a
 //          returned redirect is reported as "came back", never as the payment outcome — except
-//          after the Purse confirmation page, where `/validate` already settled it.
+//          after the Purse confirmation page, where `/validate` already settled it, and on a
+//          redirect the merchant's hook took over, which concludes at once like web's submit.
 package eu.purse.partnerui
 
 import android.util.Log
@@ -15,8 +16,10 @@ import eu.purse.partnerui.redirect.RedirectionCheckoutResult
 import eu.purse.partnerui.redirect.RedirectionResolver
 import eu.purse.partnerui.redirect.isPurseConfirmationPage
 import eu.purse.partnerui.redirect.withReturnUrlPrefix
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -41,7 +44,9 @@ abstract class PaymentCoordinator protected constructor(
     /**
      * Set from the shopper's submit gesture to a terminal outcome — a double tap must never
      * `POST /validate` twice for one session (the second answer is a `409`). Cleared on every
-     * terminal listener call and on return from a redirect.
+     * terminal listener call and on return from a redirect — except after a redirect the
+     * merchant's `onRedirection` hook took over or threw on: the session is spent, so it stays up
+     * until the next [attach] (SDK-12826).
      */
     protected var submitting = false
 
@@ -173,6 +178,11 @@ abstract class PaymentCoordinator protected constructor(
             try {
                 val result = withContext(Dispatchers.IO) { host.submitPayment() }
                 resolveOutcome(result, host)
+            } catch (e: CancellationException) {
+                // The host scope gone: rethrown, nobody is left to tell. Any other cancellation
+                // (a timeout below) is a failed submit as before.
+                ensureActive()
+                onSubmitFailed(e)
             } catch (e: Exception) {
                 onSubmitFailed(e)
             }
@@ -214,6 +224,8 @@ abstract class PaymentCoordinator protected constructor(
         // opens only when the hook declines.
         val outcome = try {
             RedirectDispatcher.dispatch(action, host, launchRedirect)
+        } catch (e: CancellationException) {
+            throw e // only the host scope's own cancellation gets this far: nobody is left to tell
         } catch (e: Exception) {
             // The WebView could not open. Behind the confirmation page that changes nothing: the
             // payment already went through /validate, so never report it as a failed attempt.
@@ -225,17 +237,27 @@ abstract class PaymentCoordinator protected constructor(
         }
         when (outcome) {
             is RedirectDispatcher.Outcome.HookFailed -> {
-                submitting = false
+                // Nothing opened, and monitoring has the hook's error (CLIENT_HOOK_ERROR). /validate
+                // already answered, so the session is spent: a Failed would invite a retry the
+                // checkout refuses (SubmitBlocked). Like web, which logs the handler's throw and
+                // still resolves on the answer, the attempt concludes on it (SDK-12826) — past a
+                // PSP 3-D Secure step, as a return (see concludedOn). The guard stays up until the next attach(): a later tap would only be refused.
+                Log.w(tag, "the onRedirection hook threw: ${outcome.error.message}")
                 behindConfirmation = null
                 pastValidation = false
-                fail(outcome.error)
+                listener.onOutcome(concludedOn(result, returnUrl = null))
             }
             RedirectDispatcher.Outcome.Delegated -> {
-                // The merchant's hook owns the page and its return: nothing comes back here.
+                // The merchant's hook owns the page and its return: nothing comes back here. Like
+                // web, whose submit resolves on /validate's answer without waiting for its
+                // redirectionHandler, the attempt concludes now on that answer (SDK-12826) — past a
+                // PSP 3-D Secure step, as a return (see concludedOn). The guard stays up until the next attach(): the session is spent, a later tap would
+                // only be refused (SubmitBlocked), so it is absorbed as before.
                 behindConfirmation = null
                 pastValidation = false
                 dispatch(PluginEvent.Redirect)
                 listener.onRequiresAction()
+                listener.onOutcome(concludedOn(result, returnUrl = null))
             }
             RedirectDispatcher.Outcome.Launched -> {
                 if (launchRedirect == null && concludesOnReturn) {
@@ -250,26 +272,31 @@ abstract class PaymentCoordinator protected constructor(
         }
     }
 
-    /**
-     * End an attempt whose `/validate` sent the shopper through the Purse confirmation page. A final
-     * answer (`SUCCESS`, `FAILED`, `ERROR`) is the outcome: [PaymentOutcome.Completed]. A pending one
-     * (`WAITING`, `UNCERTAIN`, unknown) is still a payment in flight, never a cancel or a failure —
-     * the validation is spent — so it ends as [PaymentOutcome.ReturnedFromRedirect], confirmed from
-     * the merchant's backend.
-     */
+    /** End an attempt whose `/validate` sent the shopper through the Purse confirmation page: see [concludedOn]. */
     private fun concludeBehindConfirmation(returnUrl: String?) {
         val answer = behindConfirmation
         val afterStep = pastValidation
         behindConfirmation = null
         pastValidation = false
-        when {
-            answer != null -> listener.onOutcome(
-                if (answer.status in FINAL_STATUSES) PaymentOutcome.Completed(answer) else PaymentOutcome.ReturnedFromRedirect(returnUrl),
-            )
-            // Past a step after /validate (a PSP's 3-D Secure), its answer settles nothing: the backend confirms.
-            afterStep -> listener.onOutcome(PaymentOutcome.ReturnedFromRedirect(returnUrl))
-        }
+        if (answer != null || afterStep) listener.onOutcome(concludedOn(answer, returnUrl))
     }
+
+    /**
+     * The outcome of an attempt that ends on `/validate`'s [answer] while a page is still in front of
+     * the shopper — the Purse confirmation page, or any redirect the merchant's `onRedirection` hook
+     * took over or threw on. A final answer (`SUCCESS`, `FAILED`, `ERROR`) is the outcome:
+     * [PaymentOutcome.Completed]. A pending one (`WAITING`, `UNCERTAIN`, unknown) is still a payment
+     * in flight, never a cancel or a failure — the validation is spent — so it ends as
+     * [PaymentOutcome.ReturnedFromRedirect], confirmed from the merchant's backend. No [answer] past a
+     * step after `/validate` ([pastValidation], a PSP's 3-D Secure): the answer predates the
+     * authentication and settles nothing, so the attempt ends as [PaymentOutcome.ReturnedFromRedirect].
+     */
+    private fun concludedOn(answer: ValidationResult?, returnUrl: String?): PaymentOutcome =
+        if (answer != null && answer.status in FINAL_STATUSES) {
+            PaymentOutcome.Completed(answer)
+        } else {
+            PaymentOutcome.ReturnedFromRedirect(returnUrl)
+        }
 
     /**
      * The shopper is back from the redirect WebView. `Approved` only means they came back
@@ -281,8 +308,8 @@ abstract class PaymentCoordinator protected constructor(
      * answered before it, so however the page ended — returned, closed or failed to load, none of
      * which changes the payment — the attempt concludes on that answer ([concludeBehindConfirmation]):
      * [PaymentOutcome.Completed] when it is final, [PaymentOutcome.ReturnedFromRedirect] when it is
-     * still pending. Not when the SDK did not open the page itself (the merchant's `onRedirection`
-     * hook took it).
+     * still pending. Not when the SDK did not open the page itself: the attempt then concluded as
+     * soon as the merchant's `onRedirection` hook took it (SDK-12826), and a return here is stray.
      */
     @InternalPurseApi
     fun onRedirectReturn(result: RedirectionCheckoutResult) {
