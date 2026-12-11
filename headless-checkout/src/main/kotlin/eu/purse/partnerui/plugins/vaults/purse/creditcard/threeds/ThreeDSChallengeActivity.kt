@@ -15,8 +15,11 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
@@ -94,7 +97,7 @@ internal class ThreeDSChallengeActivity : ComponentActivity() {
             if (isMainFrame) onPageEvent(message.data)
         }
         WebViewCompat.addWebMessageListener(view, HiddenFrameHost.BRIDGE, setOf(FrameOrigins.HOST_ORIGIN), listener)
-        setContentView(view)
+        setContentView(insetContainer(view))
         val page = when (challenge) {
             is ThreeDSChallenge.Lyra -> LyraChallenge.page(challenge)
             is ThreeDSChallenge.Frame -> {
@@ -106,6 +109,24 @@ internal class ThreeDSChallengeActivity : ComponentActivity() {
             }
         }
         view.loadDataWithBaseURL("${FrameOrigins.HOST_ORIGIN}/purse-3ds/", page, "text/html", "utf-8", null)
+    }
+
+    /**
+     * [view] inside a frame kept clear of the system bars, the display cutout and the keyboard: apps
+     * targeting SDK 35+ are drawn edge to edge, which would put the ACS's submit button under the
+     * navigation bar.
+     */
+    private fun insetContainer(view: WebView): FrameLayout {
+        val container = FrameLayout(this)
+        container.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        ViewCompat.setOnApplyWindowInsetsListener(container) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime(),
+            )
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        return container
     }
 
     private fun onPageEvent(data: String?) {
