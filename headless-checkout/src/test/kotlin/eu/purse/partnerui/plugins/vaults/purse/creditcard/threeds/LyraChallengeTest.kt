@@ -1,6 +1,7 @@
 package eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds
 
 import eu.purse.core.api.PaymentApiClient
+import eu.purse.core.environment.PurseEnvironment
 import eu.purse.core.payload.ValidationResult
 import eu.purse.core.payment.Method
 import eu.purse.core.payment.Partner
@@ -58,7 +59,7 @@ class LyraChallengeTest {
     )
 
     private fun after(result: ValidationResult, context: PartnerUiContext): AfterValidate? =
-        runBlocking { External3DSRegistry.challengeAfter(result, context, runner = null) }
+        runBlocking { External3DSRegistry.challengeAfter(result, context, runner = null, environment = PurseEnvironment.TEST) }
 
     private fun lyra(result: ValidationResult, context: PartnerUiContext): ThreeDSChallenge.Lyra =
         (after(result, context) as AfterValidate.Show).challenge as ThreeDSChallenge.Lyra
@@ -106,5 +107,12 @@ class LyraChallengeTest {
         assertTrue(page.contains("""<script src="https://static.payzen.eu/static/js/authenticate-client/V1.0/kr-authenticate.umd.js""""))
         assertEquals("the page's own three scripts only", 3, Regex("</script>").findAll(page).count())
         assertTrue("no markup the HTML parser acts on", !page.contains("<!--"))
+    }
+
+    @Test
+    fun `the registry keys a PSP's step on partner and method, as web's vaultExtras`() {
+        org.junit.Assert.assertNotNull(External3DSRegistry.forMethod("payzen", "creditcard"))
+        org.junit.Assert.assertNull(External3DSRegistry.forMethod("payzen", "bancontact"))
+        org.junit.Assert.assertNull(External3DSRegistry.forMethod("dalenys", "creditcard"))
     }
 }

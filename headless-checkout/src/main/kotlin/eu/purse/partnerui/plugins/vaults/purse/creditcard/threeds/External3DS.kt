@@ -2,10 +2,11 @@
 // Same: per-PSP 3-D Secure step of a Purse-vault card on a session without Purse 3DS — a device-data
 //       collection between `/3ds/init` and `/validate` (`preValidate`), its result sent as
 //       `partner_data.session`; a visible step after a SUCCESS `/validate` (`get3DSRedirection`).
-// Differs: keyed on the partner's wire value (every PSP here is `Partner.Other`); the browser half
-//          runs through a [ThreeDSRunner].
+// Differs: keyed on the wire values of partner and method, as web's partner → method mapping (every
+//          PSP here is `Partner.Other`); the browser half runs through a [ThreeDSRunner].
 package eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds
 
+import eu.purse.core.environment.PurseEnvironment
 import eu.purse.core.payload.Init3DSResult
 import eu.purse.core.payload.ValidationResult
 import eu.purse.partnerui.PartnerUiContext
@@ -33,12 +34,18 @@ internal fun interface Fingerprint {
 
 /**
  * A PSP's step after `/validate`, for the card item ([method]) of [result], with [nextUrl]
- * (`redirection.url`) to go on to. May run a hidden part first through [runner] (axepta's 3DS
- * Method). Returns `null` when this answer needs no step — the redirection is then followed as for
- * any card.
+ * (`redirection.url`) to go on to, on the session's [environment]. May run a hidden part first
+ * through [runner] (axepta's 3DS Method). Returns `null` when this answer needs no step — the
+ * redirection is then followed as for any card.
  */
 internal fun interface Challenge {
-    suspend fun prepare(result: ValidationResult, method: String, nextUrl: String, runner: ThreeDSRunner?): AfterValidate?
+    suspend fun prepare(
+        result: ValidationResult,
+        method: String,
+        nextUrl: String,
+        runner: ThreeDSRunner?,
+        environment: PurseEnvironment,
+    ): AfterValidate?
 }
 
 /** What a PSP's step after `/validate` leads to. */
@@ -50,19 +57,24 @@ internal sealed interface AfterValidate {
     data class Continue(val nextUrl: String) : AfterValidate
 }
 
-/** Web's `vaultExtras` mapping, reduced to the PSPs with an `external3DS`. */
+/** Web's `vaultExtras` mapping, reduced to the PSPs with an `external3DS`: each on its `creditcard` only. */
 internal object External3DSRegistry {
 
-    private val byPartner: Map<String, External3DS> = mapOf(
-        "payline" to External3DS(fingerprint = Fingerprints.payline),
-        "centralpay" to External3DS(fingerprint = Fingerprints.centralpay),
-        "worldpay" to External3DS(fingerprint = Fingerprints.worldpay),
-        "axepta" to External3DS(challenge = AxeptaChallenge),
-        "cybersource" to External3DS(fingerprint = Fingerprints.cybersource, challenge = CybersourceChallenge, needsInit = true),
-    ) + LyraChallenge.endpoints.keys.associateWith { External3DS(challenge = LyraChallenge.challengeFor(it)) }
+    private const val CREDITCARD = "creditcard"
 
-    /** The PSP's 3DS step for [partnerWireValue], or `null` when its vault card has none. */
-    fun forPartner(partnerWireValue: String): External3DS? = byPartner[partnerWireValue]
+    private val byPartner: Map<String, Map<String, External3DS>> = (
+        mapOf(
+            "payline" to External3DS(fingerprint = Fingerprints.payline),
+            "centralpay" to External3DS(fingerprint = Fingerprints.centralpay),
+            "worldpay" to External3DS(fingerprint = Fingerprints.worldpay),
+            "axepta" to External3DS(challenge = AxeptaChallenge),
+            "cybersource" to External3DS(fingerprint = Fingerprints.cybersource, challenge = CybersourceChallenge, needsInit = true),
+        ) + LyraChallenge.endpoints.keys.associateWith { External3DS(challenge = LyraChallenge.challengeFor(it)) }
+        ).mapValues { (_, external) -> mapOf(CREDITCARD to external) }
+
+    /** The 3DS step of [partnerWireValue]'s [methodWireValue] in the Purse vault, or `null` when it has none. */
+    fun forMethod(partnerWireValue: String, methodWireValue: String): External3DS? =
+        byPartner[partnerWireValue]?.get(methodWireValue)
 
     /**
      * The step to run after [result] for the card of [context], or `null` to follow the answer as
@@ -70,12 +82,17 @@ internal object External3DSRegistry {
      * `postValidation` gate), never on a Purse 3DS session, and only with a `redirection.url` to go
      * on to.
      */
-    suspend fun challengeAfter(result: ValidationResult, context: PartnerUiContext, runner: ThreeDSRunner?): AfterValidate? {
+    suspend fun challengeAfter(
+        result: ValidationResult,
+        context: PartnerUiContext,
+        runner: ThreeDSRunner?,
+        environment: PurseEnvironment,
+    ): AfterValidate? {
         if (!result.isSuccess) return null
         if (context.session.threeDsSettings?.isPurseHosted == true) return null
-        val step = forPartner(context.partner.wireValue)?.challenge ?: return null
+        val step = forMethod(context.partner.wireValue, context.method.wireValue)?.challenge ?: return null
         val nextUrl = result.redirection?.url ?: return null
-        return step.prepare(result, context.method.wireValue, nextUrl, runner)
+        return step.prepare(result, context.method.wireValue, nextUrl, runner, environment)
     }
 }
 

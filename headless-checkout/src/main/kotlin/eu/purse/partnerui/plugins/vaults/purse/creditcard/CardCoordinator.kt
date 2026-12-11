@@ -307,8 +307,12 @@ class CardCoordinator internal constructor(
      * a failure, Purse 3DS, a PSP or an answer with no step — follows the redirection as usual.
      */
     override suspend fun beforeRedirection(result: ValidationResult, host: PluginHost): Boolean {
-        val step = External3DSRegistry.challengeAfter(result, host.buildContext(), WebViewThreeDSRunner(androidContext))
-            ?: return false
+        val step = External3DSRegistry.challengeAfter(
+            result,
+            host.buildContext(),
+            WebViewThreeDSRunner(androidContext),
+            host.environment,
+        ) ?: return false
         val challenge = when (step) {
             is AfterValidate.Continue -> {
                 continueToRedirection(step.nextUrl)

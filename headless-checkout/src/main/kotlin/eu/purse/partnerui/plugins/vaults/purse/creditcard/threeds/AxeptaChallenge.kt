@@ -6,6 +6,7 @@
 package eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds
 
 import android.util.Log
+import eu.purse.core.environment.PurseEnvironment
 import eu.purse.core.payload.ValidationResult
 import java.util.Base64
 import org.json.JSONException
@@ -20,7 +21,13 @@ internal object AxeptaChallenge : Challenge {
     /** Web's `CHALLENGE_TIMEOUT_MS`. */
     const val CHALLENGE_TIMEOUT_MS = 600_000L
 
-    override suspend fun prepare(result: ValidationResult, method: String, nextUrl: String, runner: ThreeDSRunner?): AfterValidate {
+    override suspend fun prepare(
+        result: ValidationResult,
+        method: String,
+        nextUrl: String,
+        runner: ThreeDSRunner?,
+        environment: PurseEnvironment,
+    ): AfterValidate {
         val request = methodRequest(result.pluginLogs("axepta", method)) ?: return AfterValidate.Continue(nextUrl)
         val outcome = runner?.collectInHiddenFrame(request) { threeDSResponse(it.data)?.toString() }
         if (outcome !is HiddenFrameOutcome.Accepted) {

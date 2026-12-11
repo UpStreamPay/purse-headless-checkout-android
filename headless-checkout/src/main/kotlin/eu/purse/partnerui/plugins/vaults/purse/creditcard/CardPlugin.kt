@@ -106,7 +106,7 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
      * with `session: null`.
      */
     private suspend fun withExternal3DS(item: ItemPayload, context: PartnerUiContext, hasVaultToken: Boolean): ItemPayload {
-        val external = External3DSRegistry.forPartner(partner.wireValue) ?: return item
+        val external = External3DSRegistry.forMethod(partner.wireValue, method.wireValue) ?: return item
         val initStepId = if (external.needsInit) initStep(item, context) else null
         val fingerprint = external.fingerprint
         if (fingerprint == null || !hasVaultToken || context.session.threeDsSettings?.isPurseHosted == true) {

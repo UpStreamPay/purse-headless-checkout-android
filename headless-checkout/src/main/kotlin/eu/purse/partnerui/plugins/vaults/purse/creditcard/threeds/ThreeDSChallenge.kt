@@ -34,7 +34,7 @@ internal sealed interface ThreeDSChallenge {
     /**
      * An ACS challenge web shows in an iframe (axepta's `creq`, Cybersource's StepUp): [fields]
      * posted to [url] in a full-screen frame; the frame's first message [end] recognises ends it, or
-     * [timeoutMs].
+     * [timeoutMs]. [returnOrigins]: the Purse CDNs whose return page may end it (Cybersource).
      */
     data class Frame(
         val url: String,
@@ -42,22 +42,23 @@ internal sealed interface ThreeDSChallenge {
         val end: FrameEnd,
         val timeoutMs: Long,
         override val nextUrl: String,
+        val returnOrigins: List<String> = emptyList(),
     ) : ThreeDSChallenge
 
     /** Which message from its frame ends a [Frame] challenge — web's matcher for that PSP. */
     enum class FrameEnd {
         /** Web's axepta `parseThreeDSMessage`. */
         AXEPTA {
-            override fun ends(message: FrameMessage) = AxeptaChallenge.threeDSResponse(message.data) != null
+            override fun ends(message: FrameMessage, frame: Frame) = AxeptaChallenge.threeDSResponse(message.data) != null
         },
 
         /** Web's cybersource `matchChallengeEnd`. */
         CYBERSOURCE {
-            override fun ends(message: FrameMessage) = CybersourceChallenge.ends(message)
+            override fun ends(message: FrameMessage, frame: Frame) = CybersourceChallenge.ends(message, frame.returnOrigins)
         },
         ;
 
-        abstract fun ends(message: FrameMessage): Boolean
+        abstract fun ends(message: FrameMessage, frame: Frame): Boolean
     }
 }
 
@@ -97,6 +98,7 @@ internal class ThreeDSChallengeContract : ActivityResultContract<ThreeDSChalleng
                     .putExtra(EXTRA_FRAME_FIELDS, input.fields.toString())
                     .putExtra(EXTRA_FRAME_END, input.end.name)
                     .putExtra(EXTRA_TIMEOUT_MS, input.timeoutMs)
+                    .putExtra(EXTRA_RETURN_ORIGINS, input.returnOrigins.toTypedArray())
         }
     }
 
@@ -120,6 +122,7 @@ internal class ThreeDSChallengeContract : ActivityResultContract<ThreeDSChalleng
         const val EXTRA_FRAME_FIELDS = "eu.purse.threeds.FRAME_FIELDS"
         const val EXTRA_FRAME_END = "eu.purse.threeds.FRAME_END"
         const val EXTRA_TIMEOUT_MS = "eu.purse.threeds.TIMEOUT_MS"
+        const val EXTRA_RETURN_ORIGINS = "eu.purse.threeds.RETURN_ORIGINS"
         const val KIND_LYRA = "lyra"
         const val KIND_FRAME = "frame"
 
@@ -140,6 +143,7 @@ internal class ThreeDSChallengeContract : ActivityResultContract<ThreeDSChalleng
                         ?: return null,
                     timeoutMs = intent.getLongExtra(EXTRA_TIMEOUT_MS, 0L),
                     nextUrl = nextUrl,
+                    returnOrigins = intent.getStringArrayExtra(EXTRA_RETURN_ORIGINS)?.toList().orEmpty(),
                 )
                 else -> null
             }

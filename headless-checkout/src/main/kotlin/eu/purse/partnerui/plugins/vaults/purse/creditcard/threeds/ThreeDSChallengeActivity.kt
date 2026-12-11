@@ -114,7 +114,7 @@ internal class ThreeDSChallengeActivity : ComponentActivity() {
             "done" -> finishWith(ThreeDSChallengeResult.Ending.COMPLETED)
             "message" -> {
                 val frame = challenge as? ThreeDSChallenge.Frame ?: return
-                if (frame.end.ends(FrameMessage(event.optString("origin"), event.optString("data")))) {
+                if (frame.end.ends(FrameMessage(event.optString("origin"), event.optString("data")), frame)) {
                     finishWith(ThreeDSChallengeResult.Ending.COMPLETED)
                 }
             }

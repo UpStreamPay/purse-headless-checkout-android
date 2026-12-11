@@ -1,5 +1,6 @@
 package eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds
 
+import eu.purse.core.environment.PurseEnvironment
 import eu.purse.core.payload.ValidationResult
 import java.util.Base64
 import kotlinx.coroutines.runBlocking
@@ -27,14 +28,17 @@ class CybersourceChallengeTest {
             ),
     )
 
-    private fun prepare(logs: JSONObject) = runBlocking { CybersourceChallenge.prepare(validate(logs), "creditcard", next, null) }
+    private fun prepare(logs: JSONObject) = runBlocking {
+        CybersourceChallenge.prepare(validate(logs), "creditcard", next, null, PurseEnvironment.TEST)
+    }
 
     private fun returnPage(json: String) = Base64.getEncoder().encodeToString(json.toByteArray())
 
     private val cardinal = "https://centinelapistag.cardinalcommerce.com"
     private val testCdn = "https://cdn.purse-test.com"
 
-    private fun ends(origin: String, data: String) = CybersourceChallenge.ends(FrameMessage(origin, data))
+    private fun ends(origin: String, data: String, environment: PurseEnvironment = PurseEnvironment.TEST) =
+        CybersourceChallenge.ends(FrameMessage(origin, data), CybersourceChallenge.returnOrigins(environment))
 
     @Test
     fun `a StepUp JWT opens the StepUp form in a frame for up to 600 s`() {
@@ -50,6 +54,7 @@ class CybersourceChallengeTest {
         assertEquals(ThreeDSChallenge.FrameEnd.CYBERSOURCE, frame.end)
         assertEquals(600_000L, frame.timeoutMs)
         assertEquals(next, frame.nextUrl)
+        assertEquals(listOf("https://cdn.purse-test.com", "https://cdn.purse-dev.com"), frame.returnOrigins)
     }
 
     @Test
@@ -62,8 +67,18 @@ class CybersourceChallengeTest {
     fun `the Purse CDN return page or Cardinal's stepUp error ends the challenge`() {
         val back = returnPage("""{"source":"purse-return","params":{"status":"ok"}}""")
         assertTrue(ends(testCdn, back))
-        assertTrue(ends("https://cdn.purse-secure.com", back))
+        assertTrue(ends("https://cdn.purse-dev.com", back))
+        assertTrue(ends("https://cdn.purse-secure.com", back, PurseEnvironment.PRODUCTION))
+        assertTrue(ends("https://cdn.purse-sandbox.com", back, PurseEnvironment.SANDBOX))
         assertTrue(ends(cardinal, """{"MessageType":"stepUp.error"}"""))
+    }
+
+    @Test
+    fun `only the session environment's CDN ends the challenge, as web's RETURN_ORIGINS_BY_ENV`() {
+        val back = returnPage("""{"source":"purse-return","params":{"status":"ok"}}""")
+        assertFalse("production CDN on a test session", ends("https://cdn.purse-secure.com", back))
+        assertFalse("test CDN on a production session", ends(testCdn, back, PurseEnvironment.PRODUCTION))
+        assertFalse("sandbox CDN on a production session", ends("https://cdn.purse-sandbox.com", back, PurseEnvironment.PRODUCTION))
     }
 
     @Test

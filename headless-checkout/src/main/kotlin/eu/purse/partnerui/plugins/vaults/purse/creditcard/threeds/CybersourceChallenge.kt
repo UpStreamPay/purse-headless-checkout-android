@@ -2,11 +2,10 @@
 // Same: no StepUp JWT in the card item's logs, frictionless: on to `redirection.url`; else the
 //       StepUp form (`redirection_url` + the fields of `redirection_json`) in a frame, ended by the
 //       Purse CDN return page's `purse-return` message or Cardinal's `stepUp.error`, or 600 s.
-// Differs: full screen instead of a dialog sized by `iframe_size`; the return page is accepted from
-//          any Purse CDN, not only the session environment's — it only ends the wait, the
-//          redirection decides.
+// Differs: full screen instead of a dialog sized by `iframe_size`.
 package eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds
 
+import eu.purse.core.environment.PurseEnvironment
 import eu.purse.core.payload.ValidationResult
 import java.net.URI
 import java.util.Base64
@@ -19,15 +18,20 @@ internal object CybersourceChallenge : Challenge {
     /** Web's `CHALLENGE_TIMEOUT_MS`. */
     const val CHALLENGE_TIMEOUT_MS = 600_000L
 
-    /** Web's `RETURN_ORIGINS_BY_ENV`, every environment's. */
-    private val RETURN_ORIGINS = setOf(
-        "https://cdn.purse-secure.com",
-        "https://cdn.purse-sandbox.com",
-        "https://cdn.purse-test.com",
-        "https://cdn.purse-dev.com",
-    )
+    /** Web's `RETURN_ORIGINS_BY_ENV`: the CDNs whose return page may end the StepUp, per environment. */
+    fun returnOrigins(environment: PurseEnvironment): List<String> = when (environment) {
+        PurseEnvironment.PRODUCTION -> listOf("https://cdn.purse-secure.com")
+        PurseEnvironment.SANDBOX -> listOf("https://cdn.purse-sandbox.com")
+        PurseEnvironment.TEST, PurseEnvironment.DEVELOPMENT -> listOf("https://cdn.purse-test.com", "https://cdn.purse-dev.com")
+    }
 
-    override suspend fun prepare(result: ValidationResult, method: String, nextUrl: String, runner: ThreeDSRunner?): AfterValidate {
+    override suspend fun prepare(
+        result: ValidationResult,
+        method: String,
+        nextUrl: String,
+        runner: ThreeDSRunner?,
+        environment: PurseEnvironment,
+    ): AfterValidate {
         val logs = result.pluginLogs("cybersource", method)
         val json = logs?.optString("redirection_json").orEmpty()
         val url = logs?.optString("redirection_url").orEmpty()
@@ -43,17 +47,21 @@ internal object CybersourceChallenge : Challenge {
                 fields = fields,
                 end = ThreeDSChallenge.FrameEnd.CYBERSOURCE,
                 timeoutMs = CHALLENGE_TIMEOUT_MS,
+                returnOrigins = returnOrigins(environment),
                 nextUrl = nextUrl,
             ),
         )
     }
 
-    /** Web's `matchChallengeEnd`: Cardinal's `stepUp.error`, or the CDN return page's message. */
-    fun ends(message: FrameMessage): Boolean {
+    /**
+     * Web's `matchChallengeEnd`: Cardinal's `stepUp.error`, or the return page's message from one of
+     * [returnOrigins], the session environment's CDNs.
+     */
+    fun ends(message: FrameMessage, returnOrigins: List<String>): Boolean {
         if (isCardinal(message.origin)) {
             return Fingerprints.cardinalMessage(message.data)?.optString("MessageType") == "stepUp.error"
         }
-        return message.origin in RETURN_ORIGINS && isReturnPageMessage(message.data)
+        return message.origin in returnOrigins && isReturnPageMessage(message.data)
     }
 
     private fun isCardinal(origin: String): Boolean {

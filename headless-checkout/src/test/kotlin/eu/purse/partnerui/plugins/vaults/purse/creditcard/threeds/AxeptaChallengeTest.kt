@@ -1,5 +1,6 @@
 package eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds
 
+import eu.purse.core.environment.PurseEnvironment
 import eu.purse.core.payload.ValidationResult
 import java.util.Base64
 import kotlinx.coroutines.runBlocking
@@ -41,7 +42,7 @@ class AxeptaChallengeTest {
     }
 
     private fun prepare(runner: ThreeDSRunner?, result: ValidationResult = validate()) =
-        runBlocking { AxeptaChallenge.prepare(result, "creditcard", next, runner) }
+        runBlocking { AxeptaChallenge.prepare(result, "creditcard", next, runner, PurseEnvironment.TEST) }
 
     @Test
     fun `the 3DS Method posts threeDSMethodData, waits 45 s, and only for the frame's own answer`() {
@@ -72,8 +73,8 @@ class AxeptaChallengeTest {
         assertEquals("creq-1", frame.fields.getString("creq"))
         assertEquals(600_000L, frame.timeoutMs)
         assertEquals(next, frame.nextUrl)
-        assertTrue(frame.end.ends(FrameMessage("https://acs.bank.example", b64("""{"PayID":"p-1"}"""))))
-        assertFalse(frame.end.ends(FrameMessage("https://acs.bank.example", b64("""{"other":1}"""))))
+        assertTrue(frame.end.ends(FrameMessage("https://acs.bank.example", b64("""{"PayID":"p-1"}""")), frame))
+        assertFalse(frame.end.ends(FrameMessage("https://acs.bank.example", b64("""{"other":1}""")), frame))
     }
 
     @Test
