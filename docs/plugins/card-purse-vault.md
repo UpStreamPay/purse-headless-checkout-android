@@ -207,7 +207,17 @@ sequenceDiagram
       an error, a timeout, the shopper backing out — the shopper goes on to `redirection.url`, where
       the server reads the authentication from the PSP. `/validate`'s answer predates it, so the
       attempt ends as `ReturnedFromRedirect`, even behind the Purse confirmation page, and never as
-      `Canceled`.
+      `Canceled`. The window keeps clear of the system bars and the keyboard (edge to edge on SDK 35+).
+    - **Back during a challenge** abandons it, unlike web's dialog, which has no exit: the shopper still
+      goes on to `redirection.url`, but the payment may stay pending (a payzen challenge left this way
+      stays `authorize_pending`). The outcome is `ReturnedFromRedirect` as for any end of the step:
+      confirm from your backend ([recipe 9](../integration/recipes.md#9-confirm-after-a-redirect-ask-your-backend)).
+    - **Cybersource's StepUp** ends on Cardinal's `stepUp.error`, or on the return page of the session
+      environment's Purse CDN only (web's `RETURN_ORIGINS_BY_ENV`: `cdn.purse-secure.com` in
+      production, `cdn.purse-sandbox.com` in sandbox, `cdn.purse-test.com` / `cdn.purse-dev.com` in
+      test and development).
+    - **Keyed per partner and method**, as web's `vaultExtras`: every step above is the PSP's
+      `creditcard`'s.
     - **Bridge**: the WebViews' pages are local (`https://appassets.androidplatform.net`) and report to
       Kotlin through androidx.webkit's `addWebMessageListener`, allowed for that origin only. Messages
       are then judged as web does: the fingerprint's origin allowlist (the page, the target, the

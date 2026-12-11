@@ -233,6 +233,11 @@ The Payment API answers `401` to the client key the app holds. Web works the sam
 on `/validate`, the redirection return and the success/failure URLs, and the merchant confirms on its
 server.
 
+A card whose PSP runs its own 3-D Secure step after `/validate` (Lyra's brands, axepta, Cybersource:
+[card specificity 12](../plugins/card-purse-vault.md#psp-3ds)) always ends this way, whatever the
+shopper does in the challenge. A shopper who presses Back there abandons it, and the payment can stay
+pending: your backend reads that, not the app.
+
 ```kotlin
 override fun onOutcome(outcome: PaymentOutcome) {
     when (outcome) {
