@@ -80,7 +80,7 @@ internal class WebViewThreeDSRunner(private val context: Context) : ThreeDSRunne
             webView.stopLoading()
             webView.destroy()
         }
-    }.also { Log.d(TAG, "hidden frame ${request.url} ended: $it") }
+    }.also { Log.d(TAG, "hidden frame ended: ${it.logLabel}") }
 
     /**
      * One event from the host page, as the outcome it ends the collection with — or `null` to keep

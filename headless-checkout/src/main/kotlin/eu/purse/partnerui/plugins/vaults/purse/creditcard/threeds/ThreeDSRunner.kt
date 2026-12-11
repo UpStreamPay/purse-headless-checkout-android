@@ -60,6 +60,13 @@ internal sealed interface HiddenFrameOutcome {
 
     /** No hidden frame could run here (no WebView, or one without web message listeners). */
     data class Unavailable(val reason: String) : HiddenFrameOutcome
+
+    /** What a log may say: the outcome, never an accepted value (a 3DS Method notification, a Cardinal `SessionId`). */
+    val logLabel: String
+        get() = when (this) {
+            is Accepted -> "Accepted"
+            Navigated, TimedOut, is Unavailable -> toString()
+        }
 }
 
 /** Web's origin check on the fingerprint frame's messages (`iframe-fingerprinting.ts`). */
