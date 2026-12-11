@@ -74,13 +74,16 @@ import eu.purse.partnerui.redirect.RedirectAction
 import java.math.BigDecimal
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -281,6 +284,14 @@ class PurseHeadlessCheckout private constructor(
     private val _isPaymentFulfilled = MutableStateFlow(splitter.fulfilled)
     val isPaymentFulfilled: StateFlow<Boolean> = _isPaymentFulfilled.asStateFlow()
 
+    /**
+     * The slices [submitPayment] would send. A primary whose form is not complete and valid yet
+     * (a mounted card form still empty, a CVV-gated saved card — see [setFulfilled]) is engaged but
+     * **not** listed: it joins the list as soon as its form is valid. Web reaches the same `[]` by
+     * refusing the engagement itself (`ELEMENT_NOT_FULFILLED`); natively `setPrimary` stays allowed
+     * before input (SDK-12583 #30). Meanwhile the slices can sum to less than the order:
+     * [remainingAmountToPay] still reads what that primary will cover.
+     */
     private val _amountSplit = MutableStateFlow(splitter.splits)
     val amountSplit: StateFlow<List<PaymentSplit>> = _amountSplit.asStateFlow()
 
@@ -422,6 +433,24 @@ class PurseHeadlessCheckout private constructor(
         val disabled = live.disabled ?: if (submitting) DisabledState.Submitting else null
         if (disabled != null) throw PurseCheckoutException.MethodDisabled(item.id, disabled)
         return live
+    }
+
+    /**
+     * Refuse to engage an item no plugin serves (a missing partner artifact, a template nothing
+     * registers) — SDK-12583 #44. Web refuses at engagement too, since such an element never
+     * fulfills; `METHOD_DISABLED` rather than web's `ELEMENT_NOT_FULFILLED`, because natively an
+     * unfilled form may be engaged. The item is retired as [refuseUnservedSplit] would at submit,
+     * so [paymentMethods] shows why; [refuseUnservedSplit] stays as the net for a split restored
+     * from a saved state.
+     */
+    private fun requireServed(live: PaymentItem): PaymentItem {
+        if (isServed(live)) return live
+        retireUnserved(live)
+        throw PurseCheckoutException.MethodDisabled(
+            live.id,
+            meansOfPayment.firstOrNull { it.id == live.id }?.disabled
+                ?: DisabledState.PartnerUiFatalError(PartnerArtifacts.missingPluginMessage(live.partner, live.method)),
+        )
     }
 
     /**
@@ -626,12 +655,15 @@ class PurseHeadlessCheckout private constructor(
      * Choose (or clear, with `null`) the primary method that covers the remaining amount.
      *
      * @throws PurseCheckoutException.MethodDisabled when [method] is disabled (its `disabled` state,
-     * or a submit in flight) — web's `METHOD_DISABLED` — or the current session no longer offers it
-     * (a stale instance from before [setSession]).
+     * or a submit in flight) — web's `METHOD_DISABLED` — the current session no longer offers it
+     * (a stale instance from before [setSession]), or no plugin serves it (a missing partner
+     * artifact): that method is then retired with [DisabledState.PartnerUiFatalError] and the split
+     * is left as it was (unless that method already was the primary — engaged by [restore] — which
+     * the retirement clears).
      */
     fun setPrimary(method: PrimaryMethod?) {
         val live = if (method != null) {
-            val live = requireSelectable(method) as PrimaryMethod
+            val live = requireServed(requireSelectable(method)) as PrimaryMethod
             bus.post(
                 CheckoutEventCode.HEADLESS_CHECKOUT_METHOD_SET_PRIMARY,
                 payload = monitoringPayload("partner" to method.partner.wireValue, "method" to method.method.wireValue),
@@ -663,10 +695,10 @@ class PurseHeadlessCheckout private constructor(
      * `false`), for which no CVV exists.
      *
      * @throws PurseCheckoutException.MethodDisabled when [token] is disabled — web's `METHOD_DISABLED` —
-     * or the current session no longer offers it.
+     * the current session no longer offers it, or no plugin serves it (retired, as in [setPrimary]).
      */
     fun setPrimaryToken(token: PaymentToken) {
-        val live = requireSelectable(token) as PaymentToken
+        val live = requireServed(requireSelectable(token)) as PaymentToken
         bus.post(
             CheckoutEventCode.HEADLESS_CHECKOUT_PRIMARY_TOKEN_SET_AS_PRIMARY,
             payload = monitoringPayload("partner" to token.partner.wireValue, "method" to token.method.wireValue),
@@ -687,15 +719,30 @@ class PurseHeadlessCheckout private constructor(
      * — web's `method.register(value, {name})`. The label must match web's
      * `^[a-zA-Z0-9\s]{1,25}$` and be unique across saved tokens.
      *
-     * @throws PurseCheckoutException.WalletOperationFailed METHOD_NOT_REGISTERABLE /
-     * INVALID_TOKEN_NAME / TOKEN_NAME_EXISTS.
+     * On a method whose `save_token_mode` leaves the shopper no choice ([PrimaryMethod.canBeRegistered]
+     * `false`) the call is ignored with a warning, as on web (`TOKEN_NOT_REGISTERABLE` on the console):
+     * a log line and a WARNING `HEADLESS_CHECKOUT_METHOD_REGISTER` carrying `code: METHOD_NOT_REGISTERABLE`
+     * (no `saveToken`), no exception, the decision unchanged (SDK-12583 #28).
+     *
+     * @throws PurseCheckoutException.WalletOperationFailed INVALID_TOKEN_NAME / TOKEN_NAME_EXISTS.
      */
     fun register(method: PrimaryMethod, registered: Boolean = true, name: String? = null) {
         if (!method.canBeRegistered) {
-            throw PurseCheckoutException.WalletOperationFailed(
-                "${method.id} cannot be registered (save_token_mode=${method.saveTokenMode})",
-                PurseErrorCode.METHOD_NOT_REGISTERABLE,
+            Log.w(
+                "PurseHeadlessCheckout",
+                "${method.id} cannot be registered (save_token_mode=${method.saveTokenMode}), ignoring register($registered)",
             )
+            bus.post(
+                CheckoutEventCode.HEADLESS_CHECKOUT_METHOD_REGISTER,
+                EventLevel.WARNING,
+                // No `saveToken`: nothing was decided, so an opt-in count must not see one.
+                monitoringPayload(
+                    "partner" to method.partner.wireValue,
+                    "method" to method.method.wireValue,
+                    "code" to PurseErrorCode.METHOD_NOT_REGISTERABLE.name,
+                ),
+            )
+            return
         }
         if (name != null) validateTokenLabel(name, excludingTokenId = null)
         registrationByMethod[method.id] =
@@ -1029,9 +1076,14 @@ class PurseHeadlessCheckout private constructor(
         }
 
     /**
-     * Draw an applied [token] down against what's left. For a splittable (gift-card) token, [amount]
-     * caps the draw (defaults to the most it can cover); non-splittable tokens ignore it. See
-     * [PursePaymentSplitter].
+     * Draw an applied [token] down against what's left. A splittable gift card
+     * ([SecondaryTakePolicy.NONE][eu.purse.checkout.payment.secondary.SecondaryTakePolicy.NONE])
+     * takes exactly [amount], which it requires, as on web; a non-splittable one (`MAX`, loyalty)
+     * takes the most it can cover and ignores [amount]. See [PursePaymentSplitter].
+     *
+     * @throws PurseCheckoutException.InvalidTake `INVALID_TAKE_AMOUNT` when [amount] is missing on
+     * a splittable card, or is negative, above the balance or above what is left to pay;
+     * `MAX_AMOUNT_REACHED` / `USAGE_LIMIT_ERROR` as described on [PursePaymentSplitter.takeSplit].
      */
     fun applySecondary(token: SecondaryToken, amount: BigDecimal? = null) {
         splitter.takeSplit(token, amount)
@@ -1067,19 +1119,19 @@ class PurseHeadlessCheckout private constructor(
      * [applySecondary] for a [SecondaryToken]. The latest known state of the token is used, so a
      * stale instance from an earlier [savedSecondaryTokens] emission is fine.
      *
+     * @throws PurseCheckoutException.MethodDisabled (`METHOD_DISABLED`) when the token is disabled —
+     * typically [DisabledState.TokenInitFailed], its issuer refused the `/init` — with the reason on
+     * [PurseCheckoutException.MethodDisabled.disabled], as web does (SDK-12583 #18).
+     * `FAILED_TO_INIT_SECONDARY_TOKEN` stays reserved for a card tokenized during the session
+     * ([getSecondaryToken]).
      * @throws PurseCheckoutException.SecondaryTokenizationFailed with
-     * [PurseErrorCode.SECONDARY_TOKEN_EMPTY_BALANCE] while the balance isn't resolved yet or is
-     * zero, or with [PurseErrorCode.FAILED_TO_INIT_SECONDARY_TOKEN] when the token's own `/init`
-     * failed (it is [DisabledState.TokenInitFailed]).
+     * [PurseErrorCode.SECONDARY_TOKEN_EMPTY_BALANCE] while the balance isn't resolved yet or is zero.
+     * @throws PurseCheckoutException.InvalidTake as the [SecondaryToken] overload — notably
+     * `INVALID_TAKE_AMOUNT` when [amount] is missing on a splittable card.
      */
     fun applySecondary(token: SavedSecondaryToken, amount: BigDecimal? = null) {
         val current = savedSecondary(token.id) ?: token
-        if (current.disabled != null) {
-            throw PurseCheckoutException.SecondaryTokenizationFailed(
-                "saved token ${token.id} is disabled (${current.disabled.code})",
-                PurseErrorCode.FAILED_TO_INIT_SECONDARY_TOKEN,
-            )
-        }
+        current.disabled?.let { throw PurseCheckoutException.MethodDisabled(token.id, it) }
         if (!current.balanceResolved || current.balance.signum() <= 0) {
             throw PurseCheckoutException.SecondaryTokenizationFailed(
                 if (current.balanceResolved) {
@@ -1370,7 +1422,10 @@ class PurseHeadlessCheckout private constructor(
         }
         // No amount change — publish without recompute, mirroring web where recompute only runs on
         // a `primaryReach` change (a recoverable state must not be wiped by its own deactivation).
+        // Saved cards live on their own flow: a retired token must read disabled there too.
         _paymentMethods.value = visibleMethods()
+        _paymentTokens.value = visibleTokens()
+        _savedSecondaryTokens.value = visibleSavedSecondaryTokens()
     }
 
     /**
@@ -1512,21 +1567,30 @@ class PurseHeadlessCheckout private constructor(
      * The merchant's [PurseCheckoutHooks.onRedirection] hook, as every coordinator host sees it
      * (`RedirectionDelegate`). No hook → `false` (the SDK opens its WebView). A throwing hook is
      * reported as `HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR` and rethrown typed, so the coordinator opens
-     * nothing and surfaces the failure without the checkout's own state having moved — web runs its
+     * nothing and ends the attempt on `/validate`'s answer (SDK-12826) — web runs its
      * `redirectionHandler` inside `postValidation`, hence `POST_VALIDATE_FAILED`.
      */
     private suspend fun delegateRedirection(action: RedirectAction): Boolean {
         val hook = hooks?.onRedirection ?: return false
         return try {
             hook(action)
+        } catch (e: CancellationException) {
+            // Our own scope cancelled: rethrown. A cancellation inside the hook (its own
+            // withTimeout, a job it cancelled) is a failed hook like any other throw.
+            currentCoroutineContext().ensureActive()
+            throw redirectionHookFailed(e)
         } catch (e: Exception) {
-            bus.post(
-                CheckoutEventCode.HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR,
-                EventLevel.ERROR,
-                monitoringPayload("hook" to "onRedirection", "message" to e.message),
-            )
-            throw PurseCheckoutException.HookFailed("onRedirection", e, PurseErrorCode.POST_VALIDATE_FAILED)
+            throw redirectionHookFailed(e)
         }
+    }
+
+    private fun redirectionHookFailed(e: Exception): PurseCheckoutException.HookFailed {
+        bus.post(
+            CheckoutEventCode.HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR,
+            EventLevel.ERROR,
+            monitoringPayload("hook" to "onRedirection", "message" to e.message),
+        )
+        return PurseCheckoutException.HookFailed("onRedirection", e, PurseErrorCode.POST_VALIDATE_FAILED)
     }
 
     /**
@@ -1695,6 +1759,12 @@ class PurseHeadlessCheckout private constructor(
         throw PurseCheckoutException.NoPluginRegistered(PartnerArtifacts.missingPluginMessage(unserved.partner, unserved.method))
     }
 
+    /** [PursePaymentSplitter.splits] minus a primary whose form is not fulfilled yet — see [amountSplit]. */
+    private fun publishedSplits(): List<PaymentSplit> {
+        val pendingPrimary = splitter.primaryMethod?.id?.takeIf { fulfilledByMethod[it] == false }
+        return splitter.splits.filterNot { it.source.id == pendingPrimary }
+    }
+
     /** The first item in the current split that reports its form unfulfilled, if any. */
     private fun unfulfilledItemId(): String? =
         splitter.splits.map { it.source.id }.firstOrNull { fulfilledByMethod[it] == false }
@@ -1718,7 +1788,7 @@ class PurseHeadlessCheckout private constructor(
             )
         }
         _isPaymentFulfilled.value = fulfilled
-        _amountSplit.value = splitter.splits
+        _amountSplit.value = publishedSplits()
         _paymentMethods.value = visibleMethods()
         _paymentTokens.value = visibleTokens()
         _savedSecondaryTokens.value = visibleSavedSecondaryTokens()

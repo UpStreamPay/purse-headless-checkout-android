@@ -41,8 +41,11 @@ sealed interface DemoResult {
                 } else {
                     Failed(method, "global_status = ${outcome.result.globalStatus}")
                 }
-            PaymentOutcome.ReturnedFromRedirect ->
-                Unconfirmed(method, "returned from the redirect — the session's transactions decide")
+            is PaymentOutcome.ReturnedFromRedirect -> {
+                val token = outcome.returnUrl?.contains("purse-redirection-data") == true
+                val hint = if (token) " (return URL carries purse-redirection-data)" else ""
+                Unconfirmed(method, "returned from the redirect — the session's transactions decide$hint")
+            }
             is PaymentOutcome.Failed ->
                 if ((outcome.error as? PurseCheckoutException.ValidateFailed)?.outcomeUnknown == true) {
                     Unconfirmed(method, "no answer to /validate — the payment may exist: ${outcome.error.message}")

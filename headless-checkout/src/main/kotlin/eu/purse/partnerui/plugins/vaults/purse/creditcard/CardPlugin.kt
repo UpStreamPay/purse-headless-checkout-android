@@ -1,7 +1,8 @@
 // Web: packages/partner-ui/src/plugins/vaults/purse/creditcard + generics/hostedfields
 // Same: token from the vault into /validate with `partner_data.browser`; saved token + CVV-only token side by side;
-// no /init (the bridge's `skipInit`), so /validate carries no step.
-// Differs: no `vaultExtras.skipInit: false` opt-back-in (only Cybersource uses it on web).
+// no /init (the bridge's `skipInit`), so /validate carries no step; the PSP's `external3DS.preValidate`
+// (`/3ds/init` + device-data collection, `utils.ts` `handleExternal3ds`) on a session without Purse 3DS.
+// Differs: Cybersource's `skipInit: false` `/init` is sent at submit, not when the form mounts.
 package eu.purse.partnerui.plugins.vaults.purse.creditcard
 
 import eu.purse.core.payload.ItemPayload
@@ -11,6 +12,8 @@ import eu.purse.core.payment.Partner
 import eu.purse.partnerui.PartnerUiContext
 import eu.purse.partnerui.PartnerUiPlugin
 import eu.purse.partnerui.plugins.generics.redirection.RedirectionMapper
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.External3DSRegistry
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSRunner
 import org.json.JSONObject
 
 /**
@@ -61,13 +64,14 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
             } else {
                 null
             }
-            return ItemPayload(
+            val item = ItemPayload(
                 partner = partner,
                 method = method,
                 amount = context.amount,
                 paymentData = CardMapper.buildTokenPaymentData(token, cvvVaultToken),
                 partnerData = RedirectionMapper.partnerDataFor(browser),
             )
+            return withExternal3DS(item, context, hasVaultToken = cvvVaultToken != null)
         }
 
         val vaultVendorTokenId = context.collected[COLLECTED_TOKEN] as? String
@@ -75,13 +79,63 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
         val bin = context.collected[COLLECTED_BIN] as? String
         val selectedNetwork = context.collected[COLLECTED_NETWORK] as? String
 
-        return ItemPayload(
+        val item = ItemPayload(
             partner = partner,
             method = method,
             amount = context.amount,
             paymentData = CardMapper.buildValidatePaymentData(vaultVendorTokenId, bin, selectedNetwork),
             partnerData = RedirectionMapper.partnerDataFor(browser),
         )
+        return withExternal3DS(item, context, hasVaultToken = true)
+    }
+
+    /**
+     * Web's `handleExternal3ds` with the PSP's `vaultExtras` (SDK-12710), for an item carrying a
+     * fresh vault token ([hasVaultToken]): when the PSP has a device-data collection and the session
+     * leaves 3-D Secure to the PSP (not Purse, see `ThreeDsSettings.isPurseHosted`), `POST /3ds/init`
+     * with the item, run the PSP's collection, then send `/validate` with its result as
+     * `partner_data.session` and without `vault_vendor_token_id` — `/3ds/init` already took the
+     * token. Without the call, payline refuses the payment (`BAD_REQUEST`) and worldpay declines it
+     * (SDK-12584).
+     *
+     * A PSP that needs `/init` (Cybersource, web's `skipInit: false`) gets it first, every time:
+     * `/validate` then names a step — `/3ds/init`'s once it ran, since naming `/init`'s answers 412.
+     *
+     * A failed `/init` or `/3ds/init` fails the attempt before `/validate`, as on web. A collection
+     * that finds nothing — no frame to run it in, a timeout, no message — still sends `/validate`,
+     * with `session: null`.
+     */
+    private suspend fun withExternal3DS(item: ItemPayload, context: PartnerUiContext, hasVaultToken: Boolean): ItemPayload {
+        val external = External3DSRegistry.forMethod(partner.wireValue, method.wireValue) ?: return item
+        val initStepId = if (external.needsInit) initStep(item, context) else null
+        val fingerprint = external.fingerprint
+        if (fingerprint == null || !hasVaultToken || context.session.threeDsSettings?.isPurseHosted == true) {
+            return item.copy(stepId = initStepId)
+        }
+        // Like web, `/3ds/init` gets the item without a step; only `/validate` names one.
+        val init = context.api.init3DS(item.toJson())
+        val runner = context.collected[COLLECTED_THREEDS_RUNNER] as? ThreeDSRunner
+        val session = fingerprint.collect(init, runner)
+        item.paymentData.remove("vault_vendor_token_id")
+        item.partnerData.put("session", session ?: JSONObject.NULL)
+        return item.copy(stepId = if (initStepId != null) init.stepId ?: initStepId else null)
+    }
+
+    /**
+     * Web's hosted-fields `/init` for a bridge without `skipInit` — sent here at submit rather than
+     * when the form mounts. Its `step_id`, or `null` when the answer names none.
+     */
+    private fun initStep(item: ItemPayload, context: PartnerUiContext): Int? {
+        val paymentData = JSONObject().put("vault_vendor", "purse")
+        context.token?.let { paymentData.put("token", it.value) }
+        val body = JSONObject()
+            .put("partner", partner.wireValue)
+            .put("method", method.wireValue)
+            .put("amount", context.amount)
+            .put("partner_data", JSONObject().put("browser", item.partnerData.optJSONObject("browser") ?: JSONObject()))
+            .put("payment_data", paymentData)
+            .put("payment_preferences", JSONObject())
+        return (context.api.init(body).opt("step_id") as? Number)?.toInt()
     }
 
     companion object {
@@ -90,5 +144,12 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
         const val COLLECTED_BIN = "cardBin"
         const val COLLECTED_NETWORK = "selected_network"
         const val COLLECTED_BROWSER = "cardBrowser"
+
+        /**
+         * The [ThreeDSRunner] the card form lends `preValidation` for a PSP's device-data collection.
+         * Not JSON, so the checkout's saved state drops it: after process death the collection is
+         * skipped (`session: null`), the frame it needs being gone with the Activity anyway.
+         */
+        internal const val COLLECTED_THREEDS_RUNNER = "cardThreeDSRunner"
     }
 }

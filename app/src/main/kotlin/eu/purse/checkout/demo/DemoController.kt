@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import eu.purse.checkout.PurseCheckoutException
 import eu.purse.checkout.PurseHeadlessCheckout
 import eu.purse.checkout.element.PaymentElement
 import eu.purse.checkout.payment.item.DisabledState
@@ -540,6 +541,16 @@ class DemoController(private val activity: ComponentActivity) {
         }
     }
 
+    /**
+     * The most [token] can cover: its balance, its method's maximum and what is left to pay (its own
+     * slice included, so re-applying is stable). A splittable card needs an explicit amount
+     * (`INVALID_TAKE_AMOUNT` otherwise, as on web), so the demo computes the "whole" one itself.
+     */
+    private fun wholeTake(co: PurseHeadlessCheckout, token: SecondaryToken): BigDecimal {
+        val ownSlice = co.amountSplit.value.firstOrNull { it.source.id == token.id }?.amount ?: BigDecimal.ZERO
+        return listOfNotNull(token.balance, token.limit, co.remainingAmountToPay.value + ownSlice).min()
+    }
+
     /** Apply the balance-checked token to the split; a blank amount takes what the order still needs. */
     fun applyGiftCard(state: GiftCardFormState) {
         val co = checkout ?: return
@@ -559,7 +570,13 @@ class DemoController(private val activity: ComponentActivity) {
                 return
             }
         }
-        co.applySecondary(token, requested)
+        try {
+            co.applySecondary(token, requested ?: wholeTake(co, token))
+        } catch (e: PurseCheckoutException.InvalidTake) {
+            // Above the balance, the rest to pay or the method's maximum, or a usage limit spent.
+            state.error = activity.getString(R.string.giftcard_error, e.message)
+            return
+        }
         val applied = co.amountSplit.value.firstOrNull { it.source.id == token.id }?.amount ?: BigDecimal.ZERO
         state.appliedLabel = activity.getString(R.string.giftcard_applied, applied.toString())
         sessionDetails = summarize(co)
@@ -584,7 +601,9 @@ class DemoController(private val activity: ComponentActivity) {
     fun applySavedGiftCard(token: SavedSecondaryToken) {
         val co = checkout ?: return
         try {
-            co.applySecondary(token)
+            // The latest state, as applySecondary(saved) itself reads it: a stale row can carry an old balance.
+            val current = co.savedSecondaryTokens.value.firstOrNull { it.id == token.id } ?: token
+            co.applySecondary(current, wholeTake(co, current.asSecondaryToken()))
             sessionDetails = summarize(co)
         } catch (e: Exception) {
             snackbar = activity.getString(R.string.giftcard_error, e.message)
