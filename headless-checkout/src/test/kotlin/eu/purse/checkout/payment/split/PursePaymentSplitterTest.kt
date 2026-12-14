@@ -87,19 +87,19 @@ class PursePaymentSplitterTest {
         }
         assertEquals(PurseErrorCode.MAX_AMOUNT_REACHED, thrown.code)
 
-        // Without an explicit amount the draw is simply capped at the maximum.
-        splitter.takeSplit(token(balance = BigDecimal("40.00"), limit = BigDecimal("20.00")))
+        // A non-splittable (MAX) card is simply capped at the maximum.
+        splitter.takeSplit(token(balance = BigDecimal("40.00"), limit = BigDecimal("20.00"), policy = SecondaryTakePolicy.MAX))
         assertEquals(BigDecimal("20.00"), splitter.secondaryContribution)
     }
 
     @Test
     fun `the method's usage_per_session_limit caps how many of its tokens share a split`() {
         val splitter = PursePaymentSplitter(BigDecimal("50.00"))
-        splitter.takeSplit(token(id = "gc-1", balance = BigDecimal("5.00"), usageLimit = 2))
-        splitter.takeSplit(token(id = "gc-2", balance = BigDecimal("5.00"), usageLimit = 2))
+        splitter.takeSplit(token(id = "gc-1", balance = BigDecimal("5.00"), usageLimit = 2), BigDecimal("5.00"))
+        splitter.takeSplit(token(id = "gc-2", balance = BigDecimal("5.00"), usageLimit = 2), BigDecimal("5.00"))
 
         val thrown = assertThrows(PurseCheckoutException.InvalidTake::class.java) {
-            splitter.takeSplit(token(id = "gc-3", balance = BigDecimal("5.00"), usageLimit = 2))
+            splitter.takeSplit(token(id = "gc-3", balance = BigDecimal("5.00"), usageLimit = 2), BigDecimal("5.00"))
         }
         assertEquals(PurseErrorCode.USAGE_LIMIT_ERROR, thrown.code)
 
@@ -112,7 +112,7 @@ class PursePaymentSplitterTest {
     fun `a partial secondary reduces the remaining amount without fulfilling it`() {
         val splitter = PursePaymentSplitter(BigDecimal("50.00"))
 
-        splitter.takeSplit(token(balance = BigDecimal("20.00")))
+        splitter.takeSplit(token(balance = BigDecimal("20.00")), BigDecimal("20.00"))
 
         assertEquals(BigDecimal("20.00"), splitter.secondaryContribution)
         assertEquals(BigDecimal("30.00"), splitter.remaining)
@@ -123,8 +123,8 @@ class PursePaymentSplitterTest {
     fun `secondaries accumulate across distinct instruments`() {
         val splitter = PursePaymentSplitter(BigDecimal("50.00"))
 
-        splitter.takeSplit(token(id = "gc-1", balance = BigDecimal("20.00")))
-        splitter.takeSplit(token(id = "gc-2", balance = BigDecimal("15.00")))
+        splitter.takeSplit(token(id = "gc-1", balance = BigDecimal("20.00")), BigDecimal("20.00"))
+        splitter.takeSplit(token(id = "gc-2", balance = BigDecimal("15.00")), BigDecimal("15.00"))
 
         assertEquals(BigDecimal("35.00"), splitter.secondaryContribution)
         assertEquals(BigDecimal("15.00"), splitter.remaining)
@@ -134,21 +134,34 @@ class PursePaymentSplitterTest {
     fun `a secondary covering the whole amount fulfills the split`() {
         val splitter = PursePaymentSplitter(BigDecimal("50.00"))
 
-        splitter.takeSplit(token(balance = BigDecimal("50.00")))
+        splitter.takeSplit(token(balance = BigDecimal("50.00")), BigDecimal("50.00"))
 
         assertTrue(splitter.fulfilled)
         assertEquals(BigDecimal("0.00"), splitter.remaining)
     }
 
     @Test
-    fun `a splittable secondary never draws more than the remaining amount`() {
+    fun `a MAX-policy secondary never draws more than the remaining amount`() {
         val splitter = PursePaymentSplitter(BigDecimal("50.00"))
 
-        // A 90.00 gift card against a 50.00 order only draws down the 50.00 owed.
-        splitter.takeSplit(token(balance = BigDecimal("90.00")))
+        // A 90.00 loyalty balance against a 50.00 order only draws down the 50.00 owed.
+        splitter.takeSplit(token(balance = BigDecimal("90.00"), policy = SecondaryTakePolicy.MAX))
 
         assertEquals(BigDecimal("50.00"), splitter.secondaryContribution)
         assertEquals(BigDecimal("0.00"), splitter.remaining)
+    }
+
+    @Test
+    fun `a splittable secondary without an amount is INVALID_TAKE_AMOUNT, as on web`() {
+        val splitter = PursePaymentSplitter(BigDecimal("50.00"))
+
+        val thrown = assertThrows(PurseCheckoutException.InvalidTake::class.java) {
+            splitter.takeSplit(token(balance = BigDecimal("40.00")))
+        }
+
+        assertEquals(PurseErrorCode.INVALID_TAKE_AMOUNT, thrown.code)
+        assertTrue("nothing was applied", splitter.appliedSecondaries.isEmpty())
+        assertEquals(BigDecimal("50.00"), splitter.remaining)
     }
 
     @Test
@@ -178,7 +191,7 @@ class PursePaymentSplitterTest {
     @Test
     fun `selecting a primary fulfills the split and adds a primary slice for the remainder`() {
         val splitter = PursePaymentSplitter(BigDecimal("50.00"))
-        splitter.takeSplit(token(balance = BigDecimal("20.00")))
+        splitter.takeSplit(token(balance = BigDecimal("20.00")), BigDecimal("20.00"))
 
         splitter.setPrimary(primary())
 
@@ -191,7 +204,7 @@ class PursePaymentSplitterTest {
     fun `clearing a secondary restores the amount it covered`() {
         val splitter = PursePaymentSplitter(BigDecimal("50.00"))
         val gc = token(balance = BigDecimal("20.00"))
-        splitter.takeSplit(gc)
+        splitter.takeSplit(gc, BigDecimal("20.00"))
 
         splitter.clearSplit(gc)
 

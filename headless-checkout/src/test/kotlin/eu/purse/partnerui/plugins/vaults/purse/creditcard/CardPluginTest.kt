@@ -103,17 +103,18 @@ class CardPluginTest {
     }
 
     // SDK-12570: Worldpay refuses the vault card's /init ("Session data doesn't meet the partner's
-    // requirements"); web skips it since headless-checkout 3.73.0, and so must we.
+    // requirements"); web skips it since headless-checkout 3.73.0, and so must we. Played on dalenys:
+    // worldpay's own 3DS step now sends `/3ds/init` first (CardPluginExternal3DSTest).
     @Test
     fun `a fresh card validates straight away, with no init and no step`() = runBlocking {
         FakePaymentApi().use { api ->
             val collected = mapOf(CardPlugin.COLLECTED_TOKEN to "vft-1", CardPlugin.COLLECTED_BIN to "411111")
 
-            val item = CardPlugin(Partner.Other("worldpay")).preValidation(context(collected, apiRoot = api.apiRoot)).toJson()
+            val item = CardPlugin(Partner.Other("dalenys")).preValidation(context(collected, apiRoot = api.apiRoot)).toJson()
 
             assertTrue("no /init for a purse vault card", api.requests.isEmpty())
             assertFalse(item.has("step_id"))
-            assertEquals("worldpay", item.getString("partner"))
+            assertEquals("dalenys", item.getString("partner"))
             assertEquals("vft-1", item.getJSONObject("payment_data").getString("vault_vendor_token_id"))
         }
     }
@@ -121,7 +122,7 @@ class CardPluginTest {
     @Test
     fun `a saved card validates straight away too, CVV token or not`() = runBlocking {
         FakePaymentApi().use { api ->
-            val plugin = CardPlugin(Partner.Other("worldpay"))
+            val plugin = CardPlugin(Partner.Other("dalenys"))
             val needsCvv = PayToken(value = "tok-1", requiresCvv = true)
             val noCvv = PayToken(value = "tok-2", requiresCvv = false)
 

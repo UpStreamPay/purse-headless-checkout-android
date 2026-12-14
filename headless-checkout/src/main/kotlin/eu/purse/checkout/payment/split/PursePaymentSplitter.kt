@@ -70,13 +70,16 @@ class PursePaymentSplitter(orderAmount: BigDecimal) {
     }
 
     /**
-     * Draw an applied [token] down against what's left. With no [requestedAmount] the draw is the
-     * most the token can cover: its balance, the method's `payment_max_amount` ([SecondaryToken.limit])
-     * and the remaining amount. A [SecondaryTakePolicy.MAX] token (non-splittable, e.g. loyalty)
-     * always takes that cap. Re-applying replaces the prior slice.
+     * Draw an applied [token] down against what's left. A [SecondaryTakePolicy.MAX] token
+     * (non-splittable, e.g. loyalty) always takes the most it can cover — its balance, the method's
+     * `payment_max_amount` ([SecondaryToken.limit]) and the remaining amount — and ignores
+     * [requestedAmount]. A [SecondaryTakePolicy.NONE] token (a fractionable gift card) takes exactly
+     * [requestedAmount], which is required, as on web (SDK-12583 #17). Re-applying replaces the
+     * prior slice.
      *
-     * An explicit [requestedAmount] is checked like web's `ensureTakePolicy`, not silently clamped:
-     * @throws PurseCheckoutException.InvalidTake `INVALID_TAKE_AMOUNT` when negative, above the
+     * [requestedAmount] is checked like web's `ensureTakePolicy`, not silently clamped:
+     * @throws PurseCheckoutException.InvalidTake `INVALID_TAKE_AMOUNT` when missing on a
+     * [SecondaryTakePolicy.NONE] token, negative, above the
      * balance or above what is left to pay; `MAX_AMOUNT_REACHED` when above the method's maximum;
      * `USAGE_LIMIT_ERROR` when the method's `usage_per_session_limit` is already used up by other
      * tokens in the split (web's `isMethodLimitReached`).
@@ -100,10 +103,21 @@ class PursePaymentSplitter(orderAmount: BigDecimal) {
 
         val take = when (token.takePolicy) {
             SecondaryTakePolicy.MAX -> cap
-            SecondaryTakePolicy.NONE -> requestedAmount?.let { checkedTake(toCents(it), token, remainingWithoutThis, limitCents) } ?: cap
+            SecondaryTakePolicy.NONE -> checkedTake(
+                toCents(requestedAmount ?: throw missingAmount(token)),
+                token,
+                remainingWithoutThis,
+                limitCents,
+            )
         }
         if (take == 0L) secondaries.remove(token.id) else secondaries[token.id] = token to take
     }
+
+    /** Web's `ensureTakePolicy` "Amount is not a number": a splittable card's slice is the shopper's choice, never inferred. */
+    private fun missingAmount(token: SecondaryToken) = PurseCheckoutException.InvalidTake(
+        "cannot take from ${token.id}: a splittable card needs an amount",
+        PurseErrorCode.INVALID_TAKE_AMOUNT,
+    )
 
     private fun checkedTake(requested: Long, token: SecondaryToken, remainingWithoutThis: Long, limitCents: Long): Long {
         fun invalid(reason: String) = PurseCheckoutException.InvalidTake(

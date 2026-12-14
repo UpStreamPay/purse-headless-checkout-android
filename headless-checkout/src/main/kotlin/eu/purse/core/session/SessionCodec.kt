@@ -1,5 +1,5 @@
 // Web: packages/headless-checkout `setSession(widgetData: string)` base64 decode
-// Same: same blob.
+// Same: same blob; `three_ds_settings` merged into the session as `session-utils` does.
 // Differs: nothing.
 package eu.purse.core.session
 
@@ -38,7 +38,10 @@ object SessionCodec {
                     "unknown or missing environment: ${json.optStringOrNull("environment")}",
                 ),
             entityId = json.optStringOrNull("entity_id") ?: "",
-            paymentSession = LegacyPaymentSessionParser.parse(paymentSessionJson),
+            paymentSession = LegacyPaymentSessionParser.parse(paymentSessionJson).copy(
+                threeDsSettings = json.optJSONObject("three_ds_settings")
+                    ?.let { ThreeDsSettings(vendor = it.optStringOrNull("vendor")) },
+            ),
             walletSession = json.optJSONObject("wallet_session")?.let { wallet ->
                 WalletSessionParams(
                     sessionId = wallet.optStringOrNull("session_id") ?: return@let null,

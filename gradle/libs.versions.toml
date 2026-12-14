@@ -15,6 +15,7 @@ coroutines = "1.11.0"
 paypalWebPayments = "2.3.0"
 playServicesWallet = "20.0.0"
 androidxBrowser = "1.10.0"
+androidxWebkit = "1.14.0"
 klarnaMobileSdk = "2.17.0"
 composeBom = "2026.11.01"
 activityCompose = "1.13.0"
@@ -38,6 +39,7 @@ paypal-web-payments = { group = "com.paypal.android", name = "paypal-web-payment
 paypal-payment-buttons = { group = "com.paypal.android", name = "payment-buttons", version.ref = "paypalWebPayments" }
 play-services-wallet = { group = "com.google.android.gms", name = "play-services-wallet", version.ref = "playServicesWallet" }
 androidx-browser = { group = "androidx.browser", name = "browser", version.ref = "androidxBrowser" }
+androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "androidxWebkit" }
 klarna-mobile-sdk = { group = "com.klarna.mobile", name = "sdk", version.ref = "klarnaMobileSdk" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 androidx-ui = { group = "androidx.compose.ui", name = "ui" }

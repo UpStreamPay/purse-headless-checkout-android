@@ -92,7 +92,7 @@ class PurseCheckoutHooks(
 |---|---|---|
 | `onBeforeValidate` | After the item payloads are built, right before `POST /validate`. Skipped when a plugin auto-submits (web's `xpay` trigger). | The submit is **aborted before anything is sent**: `submitPayment` throws `PurseCheckoutException.HookFailed` (code `ON_BEFORE_VALIDATE_HOOK_FAILED`, your exception as `cause`), `sessionState` returns to `READY`, split and collected data untouched. |
 | `onAfterValidate` | After `/validate` answers, before plugin `postValidation` (so before any redirect). | Swallowed, like web — reported as a `HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR` monitoring event. |
-| `onRedirection` | `/validate` asked for a redirect, resolved to a `RedirectAction` (`Get` / `PostForm` / `PostHtml`), before the SDK opens its in-app WebView. Return `true` to take it over (the SDK opens nothing; confirm the outcome from your backend on return), `false` to let the SDK proceed. Consulted by every coordinator that can redirect. | **Nothing is opened**; the failure reaches the payment element's `onError` as `"onRedirection hook failed: …"` (typed internally as `HookFailed`, code `POST_VALIDATE_FAILED` — web has no dedicated code, its handler runs inside `postValidation`), the split stays intact and the shopper can submit again. |
+| `onRedirection` | `/validate` asked for a redirect, resolved to a `RedirectAction` (`Get` / `PostForm` / `PostHtml`), before the SDK opens its in-app WebView. Return `true` to take it over: the SDK opens nothing and the payment element ends the attempt at once on `/validate`'s answer, as web's submit resolves without waiting for its handler — `Completed` when final, `ReturnedFromRedirect(null)` while pending or past the card PSP's own 3-D Secure step (whose authentication `/validate`'s answer predates), never `Canceled` or `Failed`. It arrives as soon as your hook returns: confirm a pending one from your backend once your page returns. `false` lets the SDK proceed. Consulted by every coordinator that can redirect. | **Nothing is opened**; the failure goes to monitoring as `HEADLESS_CHECKOUT_CLIENT_HOOK_ERROR`. `/validate` has already answered and the session is spent (a new submit throws `SubmitBlocked`), so the payment element ends the attempt on that answer as if the hook had taken the redirect — `Completed` when final, `ReturnedFromRedirect(null)` while pending or past the card PSP's own 3-D Secure step — as web does (SDK-12826). |
 
 ---
 
@@ -185,7 +185,7 @@ it from a coroutine scope; there is no callback-based equivalent.
 | `paymentMethods` | `StateFlow<List<PaymentItem>>` | Any time the split changes — each item's `disabled` state is recomputed against the new `remainingAmountToPay`. While `submitPayment` is in flight every otherwise-selectable item (here, on `paymentTokens` and on `savedSecondaryTokens`) reads `DisabledState.Submitting`, lifted when it returns. |
 | `remainingAmountToPay` | `StateFlow<BigDecimal>` | After `setPrimary`, `applySecondary`, or `removeSecondary`. |
 | `isPaymentFulfilled` | `StateFlow<Boolean>` | Same triggers as above, plus every `setFulfilled` — `true` once the split covers the full amount **and** every item in it whose plugin collects a form reports that form complete and valid (see [§6](#form-completeness-gates-the-payment)). |
-| `amountSplit` | `StateFlow<List<PaymentSplit>>` | Same triggers — the current list of `(amount, source)` slices that `submitPayment` will send. |
+| `amountSplit` | `StateFlow<List<PaymentSplit>>` | Same triggers, plus form validity — the current list of `(amount, source)` slices that `submitPayment` will send. A primary whose form is not valid yet (an empty card form, a saved card waiting for its CVV) is left out until it is, as on web — the slices then sum to less than the order while `remainingAmountToPay` still shows what that primary will cover. |
 
 Typical wiring in an Activity/Fragment:
 
@@ -270,8 +270,8 @@ amount-driven ones their context. `code` is the enum to branch on.
 | `Submitting` | all items, for the duration of `submitPayment` | A payment is being submitted. |
 
 Predicates: `isFiltered`, `isTechnicallyDisabled`, `requiresUiClear`, `isRecoverable`,
-`isRecomputable`. A disabled item cannot enter the split — `setPrimary` / `setPrimaryToken` throw
-`MethodDisabled`, `applySecondary(saved)` throws `SecondaryTokenizationFailed` — and a technically
+`isRecomputable`. A disabled item cannot enter the split — `setPrimary` / `setPrimaryToken` and
+`applySecondary(saved)` throw `MethodDisabled` (`METHOD_DISABLED`, the reason on `disabled`) — and a technically
 disabled one gets a `PaymentElement` with no UI. Merchants show `message`; the demo shows `code`.
 
 ### `PaymentSplit`
@@ -291,16 +291,16 @@ or an applied `SecondaryToken`). The full list is what `submitPayment` sends to 
 |---|---|---|
 | `primaryMethods` | `List<PrimaryMethod>` | Filtered view of `paymentMethods.value`. |
 | `secondaryMethods` | `List<SecondaryMethod>` | Filtered view of `paymentMethods.value`. |
-| `setPrimary` | `fun setPrimary(method: PrimaryMethod?)` | Choose (or clear, with `null`) the primary covering the remaining amount. Throws `MethodDisabled` (`METHOD_DISABLED`) for a disabled method, judged on the live state. Triggers a `refresh()` of all reactive state. |
+| `setPrimary` | `fun setPrimary(method: PrimaryMethod?)` | Choose (or clear, with `null`) the primary covering the remaining amount. Throws `MethodDisabled` (`METHOD_DISABLED`) for a disabled method, judged on the live state, and for a method no plugin serves (a missing partner artifact), which it then disables with `PARTNER_UI_FATAL_ERROR` for the session — the split is left as it was. `setPrimaryToken` does the same. Triggers a `refresh()` of all reactive state. |
 | `secondaryConfig` | `fun secondaryConfig(method: SecondaryMethod): SecondaryConfig?` | The per-partner form/take-policy rules for a secondary method — `null` if none registered (shipped or via `SecondaryConfigs.register`; e.g. `ancv-connect` is not shipped). |
 | `getSecondaryToken` | `suspend fun getSecondaryToken(method: SecondaryMethod, pan: String, cvv: String? = null): SecondaryToken` | `POST /init` — tokenizes a card and returns its balance **without** touching the split. Validate PAN/CVV via `secondaryConfig` first. |
-| `applySecondary` | `fun applySecondary(token: SecondaryToken, amount: BigDecimal? = null)` | Draws an already-tokenized `token` into the split. `amount == null` takes as much as the order needs, capped by the balance and the method's `payment_max_amount`. An explicit `amount` is checked like web's `ensureTakePolicy`: throws `InvalidTake` — `INVALID_TAKE_AMOUNT` (negative, above the balance or above what is left), `MAX_AMOUNT_REACHED` (above the method's maximum), `USAGE_LIMIT_ERROR` (the method's `usage_per_session_limit` is already used up by other tokens in the split). |
+| `applySecondary` | `fun applySecondary(token: SecondaryToken, amount: BigDecimal? = null)` | Draws an already-tokenized `token` into the split. A splittable card (`takePolicy == NONE`) takes exactly `amount`, which is required; a non-splittable one (`MAX`) takes as much as the order needs, capped by the balance and the method's `payment_max_amount`, and ignores `amount`. `amount` is checked like web's `ensureTakePolicy`: throws `InvalidTake` — `INVALID_TAKE_AMOUNT` (missing on a splittable card, negative, above the balance or above what is left), `MAX_AMOUNT_REACHED` (above the method's maximum), `USAGE_LIMIT_ERROR` (the method's `usage_per_session_limit` is already used up by other tokens in the split). |
 | `removeSecondary` | `fun removeSecondary(token: SecondaryToken)` | Removes a previously applied token from the split. |
 | `appliedSecondaries` | `List<SecondaryToken>` | Applied tokens, in the order they were added. |
 | `registrationOf` | `fun registrationOf(token: SecondaryToken): RegistrationState` | The save decision for a **temporary** gift card — defaults from its method's `SaveTokenMode`; always `registered = false` for a saved one. |
 | `registerSecondary` | `fun registerSecondary(token: SecondaryToken, registered: Boolean = true, name: String? = null)` | Ask to keep a temporary gift card (optionally named) — travels into that card's `/validate` item as `payment_preferences.registration` + `payment_data.card.token_label`. Throws `WalletOperationFailed(TOKEN_NOT_REGISTERABLE / INVALID_TOKEN_NAME / TOKEN_NAME_EXISTS)`. |
 | `savedSecondaryTokens` | `StateFlow<List<SavedSecondaryToken>>` | The session's saved gift cards, balances resolving in the background. |
-| `applySecondary` | `fun applySecondary(token: SavedSecondaryToken, amount: BigDecimal? = null)` | Draws a saved gift card in (latest state is used, a stale instance is fine). Throws `SecondaryTokenizationFailed(SECONDARY_TOKEN_EMPTY_BALANCE)` while unresolved / empty, `(FAILED_TO_INIT_SECONDARY_TOKEN)` when its `/init` failed. |
+| `applySecondary` | `fun applySecondary(token: SavedSecondaryToken, amount: BigDecimal? = null)` | Draws a saved gift card in (latest state is used, a stale instance is fine). Throws `MethodDisabled` (`METHOD_DISABLED`, `disabled` = `TokenInitFailed`) when its issuer refused the `/init`, as on web; `SecondaryTokenizationFailed(SECONDARY_TOKEN_EMPTY_BALANCE)` while unresolved / empty. `FAILED_TO_INIT_SECONDARY_TOKEN` is only for a card tokenized during the session (`getSecondaryToken`). |
 | `removeSecondary` | `fun removeSecondary(token: SavedSecondaryToken)` | Puts a saved gift card's amount back. |
 | `editToken` / `deleteToken` | `suspend fun editToken(token: SavedSecondaryToken, name: String)` / `suspend fun deleteToken(token: SavedSecondaryToken)` | Rename / delete a saved gift card through the wallet — same rules and errors as the card overloads (§7). Delete also clears it from the split. |
 
@@ -328,7 +328,7 @@ data class SecondaryToken(
 ```
 
 `balance` is what's spendable now; `totalBalance` is the full instrument balance when a partner
-distinguishes it. `takePolicy` is `NONE` (splittable — `applySecondary`'s `amount` caps the draw)
+distinguishes it. `takePolicy` is `NONE` (splittable — `applySecondary`'s `amount` is the draw, and is required)
 or `MAX` (non-splittable — always takes the full cap regardless of `amount`). `saveTokenMode` is
 the method's effective save-token policy (set by `getSecondaryToken`); `canBeRegistered` is `true`
 for a temporary token under `PREFER` / `PREFER_NO`, never for a saved one (`isSaved`).
@@ -525,7 +525,7 @@ What they share:
 ```kotlin
 sealed class PaymentOutcome {
     data class Completed(val result: ValidationResult) : PaymentOutcome()   // status: PaymentStatus, isSuccess
-    data object ReturnedFromRedirect : PaymentOutcome()
+    data class ReturnedFromRedirect(val returnUrl: String? = null) : PaymentOutcome()
     data object Canceled : PaymentOutcome()
     data class Failed(val error: PurseException) : PaymentOutcome()
 }
@@ -533,8 +533,8 @@ sealed class PaymentOutcome {
 
 | Outcome | Meaning |
 |---|---|
-| `Completed(result)` | `/validate` answered without a redirect. `result.status` is the API's verdict (`PaymentStatus.SUCCESS`, `FAILED`, `ERROR`, `UNCERTAIN`, `WAITING`; `UNKNOWN` for a value this SDK doesn't know, the raw string stays on `result.globalStatus`). A non-`SUCCESS` status is a declined payment, not an error. |
-| `ReturnedFromRedirect` | The shopper came back into the app — **not** that the payment succeeded. Don't render it as either success or failure; ask your backend ([recipe 9](recipes.md#9-confirm-after-a-redirect-ask-your-backend)). |
+| `Completed(result)` | `/validate` answered without a redirect, or with a final status (`SUCCESS`, `FAILED`, `ERROR`) and Purse's own confirmation page (`…/client-sessions/{id}/redirection`, e.g. a TEST card): the SDK follows that page, as web does, and reports `/validate`'s answer once the shopper is back. Also a final status behind a redirect your `onRedirection` hook took over, reported at once. `result.status` is the API's verdict (`PaymentStatus.SUCCESS`, `FAILED`, `ERROR`, `UNCERTAIN`, `WAITING`; `UNKNOWN` for a value this SDK doesn't know, the raw string stays on `result.globalStatus`). A non-`SUCCESS` status is a declined payment, not an error. |
+| `ReturnedFromRedirect(returnUrl)` | The shopper came back into the app — **not** that the payment succeeded. Don't render it as either success or failure; ask your backend ([recipe 9](recipes.md#9-confirm-after-a-redirect-ask-your-backend)). `returnUrl` is the URL they came back on; when it carries `purse-redirection-data` (the signed token a web return page gets), forward it to your backend: the SDK does not verify it. `null` after process death, and when your `onRedirection` hook took a redirect over while `/validate` was still pending (`WAITING`, `UNCERTAIN`) — reported at once, the shopper being on your page. |
 | `Canceled` | The shopper backed out (sheet dismissed, approval abandoned, redirect page closed, Klarna declined to authorize). The split is untouched; they may try again. |
 | `Failed(error)` | The attempt produced no payment. `error` is typed: the checkout's own exceptions (`PurseCheckoutException.*`, `PaymentApiException`) as they are, a partner SDK failure as `PartnerUiException` (code `PARTNER_UI_ERROR`, the partner's exception as `cause`). A `ValidateFailed` whose `outcomeUnknown` is `true` must be confirmed from your backend before showing a failure. |
 
@@ -543,7 +543,7 @@ The demo's three-way mapping (`DemoResult.of`) is the shape to copy:
 ```kotlin
 when (outcome) {
     is PaymentOutcome.Completed -> if (outcome.isSuccess) Authorized else Declined(outcome.status)
-    PaymentOutcome.ReturnedFromRedirect -> Unconfirmed        // ask your backend
+    is PaymentOutcome.ReturnedFromRedirect -> Unconfirmed     // ask your backend (outcome.returnUrl)
     PaymentOutcome.Canceled -> BackToMethods
     is PaymentOutcome.Failed -> if (outcome.error is ValidateFailed && outcome.error.outcomeUnknown) Unconfirmed else Failed(outcome.error)
 }
@@ -768,7 +768,9 @@ or back to `READY` when a merchant `onBeforeValidate` hook aborted it before any
 **One submit per session.** Before anything leaves the device the session's expiry is re-checked
 against the server clock, then an atomic latch moves `READY`/`ERROR` to `SUBMITTING`: a second call
 while one is in flight (a double tap, from any thread), or after the API has answered about the
-payment — approved *or declined* — is refused with `SubmitBlocked` and never reaches the PSP. Only a
+payment — approved *or declined* — is refused with `SubmitBlocked` and never reaches the PSP. (A
+payment element's or a coordinator's `submit()` absorbs a second tap silently instead, as web's
+surfaces do: one outcome per attempt.) Only a
 `/validate` the API refused outright (a 5xx, a transport failure) leaves the session submittable.
 While in flight, every item reads `DisabledState.Submitting`; the lock lifts when the call returns.
 
@@ -840,7 +842,7 @@ post-validation step still needs.
 
 ```kotlin
 sealed interface RedirectionCheckoutResult {
-    data object Approved      // shopper returned via the deep link — confirm from your backend
+    data class Approved(val returnUrl: String? = null)   // shopper came back (returnUrl may carry purse-redirection-data) — confirm from your backend
     data object Canceled      // shopper dismissed the Custom Tab/WebView without returning
     data class Failed(val message: String?)
 }
@@ -858,14 +860,14 @@ interactive plugin.
 |---|---|---|
 | `PurseCheckoutException.PaymentNotFulfilled` | `submitPayment` | Split doesn't cover the amount / no primary set. |
 | `PurseCheckoutException.ItemNotFulfilled` | `submitPayment` | An item in the split has an incomplete or invalid form (web's `ELEMENT_NOT_FULFILLED`). |
-| `PurseCheckoutException.NoPluginRegistered` | `submitPayment` | No `eu.purse.partnerui` plugin for the chosen `(partner, method)`; the method is retired (`PARTNER_UI_FATAL_ERROR`) for the session. |
+| `PurseCheckoutException.NoPluginRegistered` | `submitPayment` | No `eu.purse.partnerui` plugin for the chosen `(partner, method)` — reachable only for a primary restored by `restore()`, since `setPrimary` refuses such a method; the method is retired (`PARTNER_UI_FATAL_ERROR`) for the session. |
 | `PurseCheckoutException.ValidateFailed` | `submitPayment` | `/validate` failed. `outcomeUnknown == true` means the request left and nothing answered: ask your backend for the outcome. |
 | `PurseCheckoutException.SessionExpired` | `submitPayment`, `setSession` | The session (or the new one) is expired (`EXPIRED_SESSION`). |
 | `PurseCheckoutException.SubmitBlocked` | `submitPayment`, `setSession` | A submit is in flight, or the session's one validation is spent (`SUBMIT_BLOCKED`). |
 | `PurseCheckoutException.CheckoutTornDown` | everything after `teardown()` | The checkout was released (`CHECKOUT_TORN_DOWN`). |
-| `PurseCheckoutException.MethodDisabled` | `setPrimary`, `setPrimaryToken`, a self-submitting coordinator's approval | The item's `disabled` state is set — `disabled` says why (`METHOD_DISABLED`). |
-| `PurseCheckoutException.InvalidTake` | `applySecondary` with an explicit amount | `INVALID_TAKE_AMOUNT`, `MAX_AMOUNT_REACHED` or `USAGE_LIMIT_ERROR`. |
-| `PurseCheckoutException.HookFailed` | `submitPayment` (`onBeforeValidate`), coordinators (`onRedirection`) | A merchant hook threw — `hook` names it, `cause` is the merchant's exception. `ON_BEFORE_VALIDATE_HOOK_FAILED` aborts the submit with nothing sent; `POST_VALIDATE_FAILED` (`onRedirection`) opens no redirect. Neither moves the split. |
+| `PurseCheckoutException.MethodDisabled` | `setPrimary`, `setPrimaryToken`, `applySecondary(saved)`, a self-submitting coordinator's approval | The item's `disabled` state is set, or no plugin serves it — `disabled` says why (`METHOD_DISABLED`). |
+| `PurseCheckoutException.InvalidTake` | `applySecondary` on a splittable card, without an amount or with an invalid one | `INVALID_TAKE_AMOUNT`, `MAX_AMOUNT_REACHED` or `USAGE_LIMIT_ERROR`. |
+| `PurseCheckoutException.HookFailed` | `submitPayment` (`onBeforeValidate`), coordinators (`onRedirection`) | A merchant hook threw — `hook` names it, `cause` is the merchant's exception. `ON_BEFORE_VALIDATE_HOOK_FAILED` aborts the submit with nothing sent; `POST_VALIDATE_FAILED` (`onRedirection`) opens no redirect, and never reaches a payment element's listener: the attempt ends on `/validate`'s answer. Neither moves the split. |
 | `PurseCheckoutException.NoSecondaryConfig` | `getSecondaryToken` | No `SecondaryConfig` registered for this secondary method. |
 | `PurseCheckoutException.InvalidSecondaryCard` | `getSecondaryToken` | Client-side PAN/CVV validation failed. |
 | `PurseCheckoutException.SecondaryTokenizationFailed` | `getSecondaryToken` | `/init` unsuccessful, or the card carries no balance. |

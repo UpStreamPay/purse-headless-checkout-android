@@ -23,6 +23,18 @@
             android:launchMode="singleTop"
             android:exported="false" />
 
+        <!--
+          A PSP's own 3-D Secure step after /validate on a session without Purse 3DS (web's
+          `vaultExtras.external3DS.get3DSRedirection`, e.g. Lyra's KrAuthenticate): a full-screen WebView
+          the card plugin opens before the redirection. Not exported. Kept through configuration
+          changes: reloading the page would run the authentication again.
+        -->
+        <activity
+            android:name="eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSChallengeActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:exported="false" />
+
         <activity
             android:name="eu.purse.partnerui.redirect.RedirectReturnActivity"
             android:theme="@android:style/Theme.NoDisplay"

@@ -2,6 +2,7 @@ package eu.purse.checkout
 
 import eu.purse.checkout.monitoring.CheckoutEventBus
 import eu.purse.checkout.monitoring.CheckoutEventCode
+import eu.purse.checkout.monitoring.EventLevel
 import eu.purse.checkout.payment.item.DisabledState
 import eu.purse.checkout.payment.item.PrimaryMethod
 import eu.purse.checkout.payment.registration.RegistrationState
@@ -109,6 +110,8 @@ class PurseHeadlessCheckoutTest {
         checkout.setPrimary(card)
 
         assertFalse(checkout.isPaymentFulfilled.value)
+        // Engaged, but not in amountSplit until its form is valid — web's [] (SDK-12583 #30).
+        assertTrue(checkout.amountSplit.value.isEmpty())
         assertThrows(PurseCheckoutException.ItemNotFulfilled::class.java) {
             runBlocking { checkout.submitPayment() }
         }
@@ -117,6 +120,34 @@ class PurseHeadlessCheckoutTest {
         checkout.setFulfilled(card, true)
 
         assertTrue(checkout.isPaymentFulfilled.value)
+        assertEquals(card.id, checkout.amountSplit.value.single().source.id)
+        assertEquals(0, BigDecimal("4.80").compareTo(checkout.amountSplit.value.single().amount))
+
+        // An invalid form takes it out again; the rest to pay does not move.
+        checkout.setFulfilled(card, false)
+        assertTrue(checkout.amountSplit.value.isEmpty())
+        assertEquals(0, BigDecimal("4.80").compareTo(checkout.remainingAmountToPay.value))
+    }
+
+    @Test
+    fun `an unfulfilled primary leaves applied secondaries in amountSplit`() {
+        val checkout = checkout()
+        val card = checkout.primaryMethods.single { it.method == Method.CreditCard }
+        val giftCard = checkout.secondaryMethods.single()
+        checkout.applySecondary(
+            SecondaryToken(
+                id = "illicado-giftcard-1", partner = giftCard.partner, method = giftCard.method,
+                pan = "9250004781234567890", cvv = "123", name = "gift", balance = BigDecimal("2.00"),
+            ),
+            BigDecimal("2.00"),
+        )
+        checkout.setFulfilled(card, false)
+        checkout.setPrimary(card)
+
+        assertEquals(listOf("illicado-giftcard-1"), checkout.amountSplit.value.map { it.source.id })
+
+        checkout.setFulfilled(card, true)
+        assertEquals(listOf("illicado-giftcard-1", card.id), checkout.amountSplit.value.map { it.source.id })
     }
 
     @Test
@@ -148,7 +179,7 @@ class PurseHeadlessCheckoutTest {
             name = "gift",
             balance = BigDecimal("10.00"),
         )
-        checkout.applySecondary(token)
+        checkout.applySecondary(token, BigDecimal("4.80"))
 
         assertTrue(checkout.isPaymentFulfilled.value)
         assertEquals(0, BigDecimal.ZERO.compareTo(checkout.remainingAmountToPay.value))
@@ -167,7 +198,10 @@ class PurseHeadlessCheckoutTest {
                   "cb6x": {
                     "configurations": {
                       "stable": true, "labels": ["primary"], "position": 1,
-                      "settings": { "registration_mode": "ON_SESSION", "payment_max_amount": 475.00 }
+                      "settings": {
+                        "registration_mode": "ON_SESSION", "payment_max_amount": 475.00,
+                        "merchant_specifics": { "integration_mode": "redirection" }
+                      }
                     }
                   }
                 },
@@ -230,6 +264,7 @@ class PurseHeadlessCheckoutTest {
                   "creditcard": {
                     "configurations": {
                       "stable": true, "labels": ["primary"], "position": 1,
+                      "vault": { "vendor": "purse" },
                       "settings": { "registration_mode": "ON_SESSION" }
                     }
                   }
@@ -308,6 +343,7 @@ class PurseHeadlessCheckoutTest {
                 id = "illicado-giftcard-1", partner = giftCard.partner, method = giftCard.method,
                 pan = "9250004781234567890", cvv = "123", name = "gift", balance = BigDecimal("10.00"),
             ),
+            BigDecimal("4.80"),
         )
         val seen = recordEvents()
 
@@ -415,6 +451,7 @@ class PurseHeadlessCheckoutTest {
                 id = "illicado-giftcard-1", partner = giftCard.partner, method = giftCard.method,
                 pan = "9250004781234567890", cvv = "123", name = "gift", balance = BigDecimal("2.00"),
             ),
+            BigDecimal("2.00"),
         )
         checkout.setPrimary(checkout.primaryMethods.single { it.method == Method.CreditCard })
         assertTrue(checkout.isPaymentFulfilled.value)
@@ -520,6 +557,7 @@ class PurseHeadlessCheckoutTest {
                 id = "illicado-giftcard-7890", partner = giftCard.partner, method = giftCard.method,
                 pan = "9250004781234567890", cvv = "123", name = "gift", balance = BigDecimal("1.00"),
             ),
+            BigDecimal("1.00"),
         )
 
         assertEquals(0, BigDecimal("3.80").compareTo(host.amount.value))
@@ -544,6 +582,7 @@ class PurseHeadlessCheckoutTest {
                 id = "illicado-giftcard-7890", partner = giftCard.partner, method = giftCard.method,
                 pan = "9250004781234567890", cvv = "123", name = "gift", balance = BigDecimal("10.00"),
             ),
+            BigDecimal("4.80"),
         )
 
         assertEquals(0, BigDecimal.ZERO.compareTo(host.amount.value))
@@ -589,7 +628,7 @@ class PurseHeadlessCheckoutTest {
 
         checkout.setPrimaryToken(token)
 
-        assertEquals(token.id, checkout.amountSplit.value.single().source.id)
+        assertTrue("engaged, but out of amountSplit until the CVV is valid", checkout.amountSplit.value.isEmpty())
         assertFalse("the split is covered, but the CVV hasn't been collected", checkout.isPaymentFulfilled.value)
         val refused = assertThrows(PurseCheckoutException.ItemNotFulfilled::class.java) {
             runBlocking { checkout.submitPayment() }
@@ -599,6 +638,7 @@ class PurseHeadlessCheckoutTest {
         // The CVV-only form reports valid (what CardCoordinator does on SecureFields' onFormValid).
         checkout.setFulfilled(token, true)
         assertTrue(checkout.isPaymentFulfilled.value)
+        assertEquals(token.id, checkout.amountSplit.value.single().source.id)
 
         // …and invalid again (the shopper cleared the field, or the form unmounted).
         checkout.setFulfilled(token, false)
@@ -713,12 +753,21 @@ class PurseHeadlessCheckoutTest {
         checkout.register(card, registered = false)
         assertFalse(checkout.registrationOf(card).registered)
 
-        // No save_token settings at all: NEVER — registering throws.
+        // No save_token settings at all: NEVER — registering is ignored with a warning, as on web
+        // (SDK-12583 #28): no exception, the decision stays the policy's.
         assertFalse(paypal.canBeRegistered)
-        val thrown = assertThrows(PurseCheckoutException.WalletOperationFailed::class.java) {
+        val seen = mutableListOf<eu.purse.checkout.monitoring.CheckoutMonitoringEvent>()
+        val unsubscribe = CheckoutEventBus.getInstance().subscribe(CheckoutEventBus.Scope.ALL) { seen += it }
+        try {
             checkout.register(paypal)
+        } finally {
+            unsubscribe()
         }
-        assertEquals(PurseErrorCode.METHOD_NOT_REGISTERABLE, thrown.code)
+        assertFalse(checkout.registrationOf(paypal).registered)
+        val event = seen.single()
+        assertEquals(CheckoutEventCode.HEADLESS_CHECKOUT_METHOD_REGISTER to EventLevel.WARNING, event.code to event.type)
+        assertEquals("METHOD_NOT_REGISTERABLE", event.payload!!.getString("code"))
+        assertFalse("nothing was decided: no opt-in to count", event.payload!!.has("saveToken"))
     }
 
     @Test
@@ -778,7 +827,7 @@ class PurseHeadlessCheckoutTest {
     }
 
     @Test
-    fun `submitPayment refuses and retires a primary no plugin serves`() {
+    fun `setPrimary refuses and retires a primary no plugin serves`() {
         // A partner/method pair no shipped plugin claims: no vault, no template, no fallback.
         val json = JSONObject(CheckoutTestSessions.samplePaymentSessionJson)
         json.getJSONObject("protocols").put(
@@ -793,19 +842,86 @@ class PurseHeadlessCheckoutTest {
         )
         val checkout = checkout(widgetData = CheckoutTestSessions.widgetData(json.toString()))
         val acme = checkout.primaryMethods.single { it.partner == Partner.Other("acme") }
-        checkout.setPrimary(acme)
-
-        assertThrows(PurseCheckoutException.NoPluginRegistered::class.java) {
-            runBlocking { checkout.submitPayment() }
+        val seen = recordEvents()
+        val refused = try {
+            assertThrows(PurseCheckoutException.MethodDisabled::class.java) { checkout.setPrimary(acme) }
+        } finally {
+            seen.stop()
         }
-        // Retired for the session, as on web (SDK-12575), rather than left selectable; nothing was
-        // sent, so the checkout stays submittable with another method.
+
+        // Refused at engagement with METHOD_DISABLED (SDK-12583 #44), the reason on `disabled`, and
+        // retired for the session, as on web (SDK-12575); the split is unchanged, so the checkout
+        // stays submittable with another method.
+        assertEquals(PurseErrorCode.METHOD_DISABLED, refused.code)
+        assertEquals(DisabledState.Code.PARTNER_UI_FATAL_ERROR, refused.disabled.code)
+        assertFalse(seen.contains(CheckoutEventCode.HEADLESS_CHECKOUT_METHOD_SET_PRIMARY))
         assertEquals(
             DisabledState.Code.PARTNER_UI_FATAL_ERROR,
             checkout.primaryMethods.single { it.id == acme.id }.disabled?.code,
         )
         assertTrue(checkout.amountSplit.value.isEmpty())
         assertEquals(SessionState.READY, checkout.sessionState.value)
+    }
+
+    @Test
+    fun `setPrimaryToken refuses a saved token no plugin serves and paymentTokens shows it retired`() {
+        val json = JSONObject(CheckoutTestSessions.samplePaymentSessionJson)
+        json.getJSONObject("protocols").put(
+            "acme",
+            JSONObject(
+                """
+                { "wallet": { "configurations": {
+                    "stable": true, "labels": ["acme", "wallet", "primary"], "position": 9, "settings": {} },
+                  "integrated_tokens": [ {
+                    "id": "acme-1", "value": "acme-value-1", "favorite": false, "name": "my acme",
+                    "source": "MERCHANT", "created_at": "2026-03-01T00:00:00Z", "description": {} } ] } }
+                """,
+            ),
+        )
+        val checkout = checkout(widgetData = CheckoutTestSessions.widgetData(json.toString()))
+        val token = checkout.paymentTokens.value.single { it.id == "acme-1" }
+        assertNull(token.disabled)
+
+        val refused = assertThrows(PurseCheckoutException.MethodDisabled::class.java) { checkout.setPrimaryToken(token) }
+
+        assertEquals(DisabledState.Code.PARTNER_UI_FATAL_ERROR, refused.disabled.code)
+        assertEquals(
+            "the token flow shows why, not a selectable row",
+            DisabledState.Code.PARTNER_UI_FATAL_ERROR,
+            checkout.paymentTokens.value.single { it.id == "acme-1" }.disabled?.code,
+        )
+        assertTrue(checkout.amountSplit.value.isEmpty())
+    }
+
+    @Test
+    fun `submitPayment still refuses and retires an unserved primary restored from a saved state`() {
+        // restore() replays the primary without setPrimary's check: the submit-time net (SDK-12575) catches it.
+        val json = JSONObject(CheckoutTestSessions.samplePaymentSessionJson)
+        json.getJSONObject("protocols").put(
+            "acme",
+            JSONObject().put(
+                "voucher",
+                JSONObject().put(
+                    "configurations",
+                    JSONObject("""{"stable": true, "labels": ["acme", "voucher", "primary"], "position": 9, "settings": {}}"""),
+                ),
+            ),
+        )
+        val checkout = checkout(widgetData = CheckoutTestSessions.widgetData(json.toString()))
+        val acme = checkout.primaryMethods.single { it.partner == Partner.Other("acme") }
+        val saved = checkout.saveState().also { it.json.put(CheckoutSavedState.PRIMARY_ID, acme.id) }
+        val restored = PurseHeadlessCheckout.restore(saved, datetimeChecker = offlineChecker())
+        assertEquals(acme.id, restored.amountSplit.value.single().source.id)
+
+        assertThrows(PurseCheckoutException.NoPluginRegistered::class.java) {
+            runBlocking { restored.submitPayment() }
+        }
+        assertEquals(
+            DisabledState.Code.PARTNER_UI_FATAL_ERROR,
+            restored.primaryMethods.single { it.id == acme.id }.disabled?.code,
+        )
+        assertTrue(restored.amountSplit.value.isEmpty())
+        assertEquals(SessionState.READY, restored.sessionState.value)
     }
 
     @Test
@@ -829,8 +945,8 @@ class PurseHeadlessCheckoutTest {
         val checkout = checkout(widgetData = CheckoutTestSessions.widgetData(json.toString()))
         val wero = checkout.primaryMethods.single { it.partner == Partner.Other("axepta") }
         assertNull(PluginRegistry.getPlugin(wero.partner, wero.method, checkout.session.source))
-        checkout.setPrimary(wero)
-
+        // Refused when engaged (SDK-12583 #44); building its element retires it the same way.
+        assertThrows(PurseCheckoutException.MethodDisabled::class.java) { checkout.setPrimary(wero) }
         checkout.retireUnserved(wero)
 
         val retired = checkout.primaryMethods.single { it.id == wero.id }
@@ -1209,7 +1325,7 @@ class PurseHeadlessCheckoutTest {
             assertEquals("123", sent.getJSONObject("payment_data").getJSONObject("card").getString("csc"))
 
             // Applying it draws the whole 4.80 order down — no primary needed.
-            checkout.applySecondary(resolved)
+            checkout.applySecondary(resolved, BigDecimal("4.80"))
             assertEquals(0, BigDecimal.ZERO.compareTo(checkout.remainingAmountToPay.value))
             assertTrue(checkout.isPaymentFulfilled.value)
             val split = checkout.amountSplit.value.single()
@@ -1242,7 +1358,7 @@ class PurseHeadlessCheckoutTest {
 
             // The stale instance is fine once the balance lands — the latest state is what's applied.
             awaitUntil { checkout.savedSecondaryTokens.value.single().balanceResolved }
-            checkout.applySecondary(pending)
+            checkout.applySecondary(pending, BigDecimal("4.80"))
             assertEquals("gc-1", checkout.amountSplit.value.single().source.id)
         }
     }
@@ -1263,10 +1379,14 @@ class PurseHeadlessCheckoutTest {
             // Not a session-terminal answer: the checkout itself is still usable.
             assertEquals(SessionState.READY, checkout.sessionState.value)
 
-            val thrown = assertThrows(PurseCheckoutException.SecondaryTokenizationFailed::class.java) {
-                checkout.applySecondary(failed)
+            // Web's METHOD_DISABLED, with the reason; FAILED_TO_INIT_SECONDARY_TOKEN is for a card
+            // tokenized during the session (SDK-12583 #18).
+            val thrown = assertThrows(PurseCheckoutException.MethodDisabled::class.java) {
+                checkout.applySecondary(failed, BigDecimal("1.00"))
             }
-            assertEquals(PurseErrorCode.FAILED_TO_INIT_SECONDARY_TOKEN, thrown.code)
+            assertEquals(PurseErrorCode.METHOD_DISABLED, thrown.code)
+            assertEquals(DisabledState.Code.TOKEN_INIT_FAILED, thrown.disabled.code)
+            assertTrue(checkout.amountSplit.value.isEmpty())
         }
     }
 
@@ -1383,7 +1503,7 @@ class PurseHeadlessCheckoutTest {
             val checkout = checkout(widgetData = CheckoutTestSessions.widgetData(apiUrl = api.apiRoot))
             val keepable = temporaryGiftCard(eu.purse.core.payment.SaveTokenMode.PREFER)
             checkout.registerSecondary(keepable, name = "gift one")
-            checkout.applySecondary(keepable) // 10.00 covers the 4.80 order alone
+            checkout.applySecondary(keepable, BigDecimal("4.80")) // 10.00 covers the 4.80 order alone
             assertTrue(checkout.isPaymentFulfilled.value)
 
             runBlocking { checkout.submitPayment() }
@@ -1476,6 +1596,7 @@ class PurseHeadlessCheckoutTest {
                 id = "illicado-giftcard-7890", partner = giftCard.partner, method = giftCard.method,
                 pan = "9250004781234567890", cvv = "123", name = "gift", balance = BigDecimal("2.00"),
             ),
+            BigDecimal("2.00"),
         )
         assertEquals(0, BigDecimal("2.80").compareTo(checkout.remainingAmountToPay.value))
 
@@ -1523,7 +1644,7 @@ class PurseHeadlessCheckoutTest {
     /** A checkout whose whole amount a gift card covers, so a submit needs no plugin. */
     private fun coveredCheckout(api: FakePaymentApi, checker: ServerDatetimeChecker = offlineChecker()): PurseHeadlessCheckout {
         val checkout = checkout(widgetData = CheckoutTestSessions.widgetData(apiUrl = api.apiRoot), checker = checker)
-        checkout.applySecondary(temporaryGiftCard(eu.purse.core.payment.SaveTokenMode.NEVER)) // 10.00 covers 4.80
+        checkout.applySecondary(temporaryGiftCard(eu.purse.core.payment.SaveTokenMode.NEVER), BigDecimal("4.80")) // 10.00 covers 4.80
         return checkout
     }
 

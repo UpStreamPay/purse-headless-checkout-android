@@ -7,6 +7,7 @@ import java.math.BigDecimal
 import java.util.Base64
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -27,6 +28,22 @@ class SessionCodecTest {
         // "4.80" to "4.8" before we ever see it (see JsonExtensions.kt's optBigDecimalOrNull doc),
         // so compare numerically via compareTo rather than asserting an exact scale.
         assertEquals(0, BigDecimal("4.80").compareTo(params.paymentSession.amount))
+    }
+
+    @Test
+    fun `decode merges widget data three_ds_settings into the session`() {
+        fun decodeWith(settings: String?): ThreeDsSettings? {
+            val root = JSONObject(String(Base64.getDecoder().decode(TestSessions.widgetData())))
+            settings?.let { root.put("three_ds_settings", JSONObject(it)) }
+            return SessionCodec.decode(Base64.getEncoder().encodeToString(root.toString().toByteArray()))
+                .paymentSession.threeDsSettings
+        }
+
+        val partner = decodeWith("""{"vendor":"PARTNER"}""")
+        assertEquals("PARTNER", partner?.vendor)
+        assertFalse("the PSP runs 3DS", partner!!.isPurseHosted)
+        assertTrue("Purse runs 3DS", decodeWith("""{"vendor":"NETCETERA"}""")!!.isPurseHosted)
+        assertNull(decodeWith(null))
     }
 
     @Test

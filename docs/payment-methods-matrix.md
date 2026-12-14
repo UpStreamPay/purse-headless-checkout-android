@@ -45,7 +45,7 @@ both: `PARTNER_UI_FATAL_ERROR`, out of the split, refused for the session (Andro
 | Card, PSP-hosted fields without a vault: aci, adyen, checkout, dalenys, hipay, ingenico, payline, stripe, worldpay `creditcard` | ✅ one plugin each | ❌ `NoPluginRegistered` | By design: Android only pays cards through the Purse vault. |
 | Card, `sdpx` template: sipsv2, sogenactif, mercanet | ✅ | ❌ | |
 | Card, `lyra` template: lyra, payzen, sogecommerce, systempay, scellius | ✅ Krypton form | ❌ | |
-| Card, external 3DS extras: payline, centralpay, axepta, worldpay, lyra family | ✅ via `vaultExtras` | ❌ | Android has no `vaultExtras` equivalent. |
+| Card, external 3DS extras: payline, centralpay, axepta, worldpay, cybersource, lyra family | ✅ via `vaultExtras` | ✅ `threeds/` (SDK-12710) | Hidden collection frame + full-screen challenge Activity; no popup mode. See [card-purse-vault §12](plugins/card-purse-vault.md#psp-3ds). |
 | Any `creditcard` with `integration_mode = redirection` (e.g. ACI) | ✅ | ✅ generic redirection | |
 
 ### Wallets and x-pays

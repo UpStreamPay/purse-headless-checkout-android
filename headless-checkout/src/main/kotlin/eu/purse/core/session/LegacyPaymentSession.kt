@@ -26,7 +26,27 @@ data class LegacyPaymentSession(
     val redirection: String?,
     val protocols: Map<Partner, Map<Method, MethodEntry>>,
     val vault: SessionVault?,
+    /**
+     * `widget.data`'s `three_ds_settings`, carried next to `payment_session` and merged in by
+     * [SessionCodec] as web's `session-utils` does. `null` when the session has none.
+     */
+    val threeDsSettings: ThreeDsSettings? = null,
 )
+
+/**
+ * Who runs 3-D Secure for the session's cards: Purse itself ([isPurseHosted], e.g. `NETCETERA`) or
+ * the PSP (`PARTNER`). Web's `three_ds_settings`; read by the card plugin to choose between Purse
+ * 3DS and the PSP's own 3DS step (`vaultExtras.external3DS`).
+ */
+data class ThreeDsSettings(val vendor: String?) {
+    /** Web's `isPurseThreeDS`: the vendor is one Purse hosts, so the PSP's 3DS step must not run. */
+    val isPurseHosted: Boolean get() = vendor in PURSE_HOSTED_VENDORS
+
+    private companion object {
+        /** Web's `PURSE_HOSTED_3DS_VENDORS` (`partner-ui/src/plugins/vaults/purse/creditcard/threeDS.ts`). */
+        val PURSE_HOSTED_VENDORS = setOf("NETCETERA")
+    }
+}
 
 data class MethodEntry(
     val configurations: MethodConfiguration,

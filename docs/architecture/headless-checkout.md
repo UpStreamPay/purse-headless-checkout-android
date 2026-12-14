@@ -58,7 +58,10 @@ at class load, and `rememberPaymentElement` asks the plugin's module for its Com
 - Session-level `vault.vendor_front_data` (Purse `tenant_id`, PCI-proxy `merchant_id`) →
   `PaymentSession.vaultsConfiguration`.
 - Per-method `configurations.vault` (`supported_brands`, `vendor`, `external_three_ds_enabled`) →
-  `PrimaryMethod.supportedBrands`.
+  `PrimaryMethod.supportedBrands`. `external_three_ds_enabled` is parsed but read by nothing, on web
+  either.
+- `widget.data`'s `three_ds_settings.vendor` → `LegacyPaymentSession.threeDsSettings`: a Purse vendor
+  (`NETCETERA`) turns the card PSP's own 3-D Secure step off (card-purse-vault §12).
 - `configurations.settings.merchant_specifics.integration_mode` → `PrimaryMethod.integrationType`
   (`redirection` / `popup`).
 
@@ -116,8 +119,10 @@ suspend fun deleteToken(token: SavedSecondaryToken)
   call it alone to just read a balance. `SecondaryToken` carries `balance`, `totalBalance`, `pan`,
   `cvv`, `name`, `expirationDate`, `takePolicy` (`NONE` splittable / `MAX` non-splittable), `limit`.
   It implements `SplitSource`.
-- **`applySecondary`** draws the token into the split, clamped to `min(amount, balance, remaining,
-  limit)`; a `MAX`-policy token always takes the full cap. The reactive `remainingAmountToPay`,
+- **`applySecondary`** draws the token into the split. A `NONE`-policy (splittable) token takes
+  exactly `amount`, which is required, and is refused — not clamped — when it is missing, negative,
+  above the balance or what is left (`INVALID_TAKE_AMOUNT`) or above `limit` (`MAX_AMOUNT_REACHED`),
+  as web's `ensureTakePolicy`; a `MAX`-policy token always takes the full cap. The reactive `remainingAmountToPay`,
   `isPaymentFulfilled` and `amountSplit` update.
 - **`secondaryConfig`** exposes the form rules: `requiresCvv(pan)`, `validatePan(pan)`,
   `validateCvv(cvv)`, plus `takePolicy` — `null` when the method has no registered config.
@@ -299,8 +304,9 @@ rename/delete), keeping a temporary gift card (`registerSecondary`, registration
 its `/validate` item) and host-registrable issuer configs (`SecondaryConfigs.register`,
 `pollForToken` / `classifyInitError` hooks); merchant hooks
 (`onBeforeValidate` / `onAfterValidate` / `onRedirection` — the last is web's `redirectionHandler`,
-threaded to every coordinator through the `RedirectionDelegate` seam on its host; a throwing hook
-surfaces as a typed `HookFailed` without moving the split or the session state); locale-aware
+threaded to every coordinator through the `RedirectionDelegate` seam on its host; a throwing
+`onBeforeValidate` surfaces as a typed `HookFailed` without moving the split or the session state,
+a throwing `onRedirection` ends the attempt on `/validate`'s answer); locale-aware
 overridable card-form texts (`CardFormTexts`, one `FieldTexts` per field: label / placeholder / help
 text / required and format errors, web's `hostedForm` translations as defaults) + a `PurseTheme` with
 web's scopes (`global` / `input` / `label` / `helperText`, `:focus` / `:invalid` / `:valid` variants)

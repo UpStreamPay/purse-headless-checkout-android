@@ -81,7 +81,9 @@ sealed class PurseCheckoutException(
      * A merchant hook ([PurseCheckoutHooks]) threw. [hook] names it (`onBeforeValidate`,
      * `onRedirection`); the merchant's own exception is the [cause]. `onBeforeValidate` carries
      * web's `ON_BEFORE_VALIDATE_HOOK_FAILED`; `onRedirection` — which web has no dedicated code
-     * for, its handler runs inside `postValidation` — carries `POST_VALIDATE_FAILED`.
+     * for, its handler runs inside `postValidation` — carries `POST_VALIDATE_FAILED`. A payment
+     * element never reports the `onRedirection` one as an outcome: `/validate` has already
+     * answered, so the attempt ends on that answer (SDK-12826).
      */
     class HookFailed(val hook: String, cause: Throwable, code: PurseErrorCode) :
         PurseCheckoutException("$hook hook failed: ${cause.message}", code, cause)

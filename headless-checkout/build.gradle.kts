@@ -79,6 +79,9 @@ dependencies {
 
     // The redirect return Activity (in-app WebView) and PayPal's return Activity.
     implementation(libs.androidx.appcompat)
+    // The card's PSP 3-D Secure step (web's `vaultExtras.external3DS`): `addWebMessageListener`, the
+    // origin-scoped bridge from the hidden 3DS Method frame's host page back to Kotlin.
+    implementation(libs.androidx.webkit)
     // lifecycleScope for the coordinators' coroutine work; ProcessLifecycleOwner — the Android
     // analog of web's `beforeunload`: the analytics batch queue flushes when the app goes to
     // background (see CheckoutEventBus wiring).

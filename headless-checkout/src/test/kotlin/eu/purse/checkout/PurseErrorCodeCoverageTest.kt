@@ -48,7 +48,6 @@ class PurseErrorCodeCoverageTest {
         PurseCheckoutException.WalletOperationFailed("bad name", PurseErrorCode.INVALID_TOKEN_NAME),
         PurseCheckoutException.WalletOperationFailed("taken", PurseErrorCode.TOKEN_NAME_EXISTS),
         PurseCheckoutException.WalletOperationFailed("saved", PurseErrorCode.TOKEN_NOT_REGISTERABLE),
-        PurseCheckoutException.WalletOperationFailed("never", PurseErrorCode.METHOD_NOT_REGISTERABLE),
         PurseCheckoutException.WalletOperationFailed("delete all", PurseErrorCode.FAILED_TO_DELETE_ALL_TOKENS),
         PurseCheckoutException.MethodNotSimulable("purse-creditcard"),
         PurseCheckoutException.LoanSimulationFailed("no plugin_result"),
@@ -60,9 +59,11 @@ class PurseErrorCodeCoverageTest {
     fun `every code the SDK raises is covered, shares the root, and links to its documentation`() {
         val raised = raised()
 
-        // UNKNOWN_ERROR exists for web parity only: this SDK never raises an untyped error.
+        // Web parity only, never raised here: UNKNOWN_ERROR (this SDK never raises an untyped
+        // error) and METHOD_NOT_REGISTERABLE (register() on such a method warns and is ignored,
+        // as on web — SDK-12583 #28).
         val uncovered = PurseErrorCode.values().toSet() - raised.keys
-        assertEquals(setOf(PurseErrorCode.UNKNOWN_ERROR), uncovered)
+        assertEquals(setOf(PurseErrorCode.UNKNOWN_ERROR, PurseErrorCode.METHOD_NOT_REGISTERABLE), uncovered)
 
         raised.forEach { (code, e) ->
             assertTrue("$code has a message", !e.message.isNullOrBlank())

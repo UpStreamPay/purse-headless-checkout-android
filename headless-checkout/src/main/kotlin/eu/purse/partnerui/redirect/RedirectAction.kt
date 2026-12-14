@@ -44,6 +44,24 @@ fun RedirectAction.withReturnUrlPrefix(returnUrlPrefix: String?): RedirectAction
 }
 
 /**
+ * The Purse confirmation page a `/validate` that already settled the payment sends the shopper
+ * through (`…/client-sessions/{id}/redirection`, e.g. a TEST card answered `SUCCESS`). Followed like
+ * any redirect, as web does, but `/validate`'s answer stays the outcome (SDK-12583 #12). The path is
+ * the platform's own route: no PSP or ACS page lives there.
+ */
+internal fun RedirectAction.isPurseConfirmationPage(): Boolean {
+    val target = when (this) {
+        is RedirectAction.Get -> url
+        is RedirectAction.PostForm -> url
+        is RedirectAction.PostHtml -> return false
+    }
+    val path = runCatching { java.net.URI(target).path }.getOrNull() ?: return false
+    return PURSE_CONFIRMATION_PATH.matches(path)
+}
+
+private val PURSE_CONFIRMATION_PATH = Regex("(?:/[^/]+)*/client-sessions/[^/]+/redirection/?")
+
+/**
  * Web's `purse-redirection-data` query parameter marks the widget's own confirmation-page redirect —
  * it carries the payment's signed final result (a JWT) for a browser to read. Its mere presence means
  * a URL is never a genuine PSP/bank redirect, regardless of host/path — a stronger, session-data-free
