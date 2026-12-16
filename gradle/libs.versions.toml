@@ -16,8 +16,8 @@ paypalWebPayments = "2.3.0"
 playServicesWallet = "20.0.0"
 androidxBrowser = "1.10.0"
 androidxWebkit = "1.14.0"
-klarnaMobileSdk = "2.17.0"
-composeBom = "2026.11.01"
+klarnaMobileSdk = "2.18.0"
+composeBom = "2026.12.00"
 activityCompose = "1.13.0"
 coil = "2.7.0"
 
@@ -58,8 +58,8 @@ kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 # Delivery chain (SDK-12219): Maven Central publishing, API docs, and the CI quality gates.
 maven-publish = { id = "com.vanniktech.maven.publish", version = "0.37.0" }
-dokka = { id = "org.jetbrains.dokka", version = "2.3.0" }
+dokka = { id = "org.jetbrains.dokka", version = "2.3.1" }
 binary-compatibility-validator = { id = "org.jetbrains.kotlinx.binary-compatibility-validator", version = "0.18.2" }
-ktlint = { id = "org.jlleitschuh.gradle.ktlint", version = "14.2.0" }
+ktlint = { id = "org.jlleitschuh.gradle.ktlint", version = "15.0.1" }
 detekt = { id = "io.gitlab.arturbosch.detekt", version = "1.23.8" }
 
