@@ -41,7 +41,7 @@ jobs:
       # Pull requests and Issues: read and write). It is not GITHUB_TOKEN because events raised by
       # GITHUB_TOKEN start no workflow: CI must run on the release PR, and the tag must trigger
       # staging.yml.
-      - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ secrets.TF_REPO_AUTOMATION_PAT }}
           config-file: release-please-config.json
