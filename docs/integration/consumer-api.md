@@ -562,6 +562,10 @@ when (outcome) {
 | `SUCCESS` then a 3-D Secure challenge, refused there | `ReturnedFromRedirect` | on the return: only your backend knows |
 | an HTTP error, no answer about the payment | `Failed(ValidateFailed)` | at once |
 
+`Completed` carries no return URL: after a refusal, the URL the shopper came back on, and its
+`purse-redirection-data`, are not handed to you. `result` holds the answer; to record the refusal, read
+the session from your backend.
+
 `SUCCESS` means `/validate` was accepted, not that the bank authorized the payment: some PSPs settle, or
 refuse, afterwards (Ingenico answers `SUCCESS` to a payment it then refuses). Confirm every order from
 your backend, a `Completed` with `isSuccess` included.
