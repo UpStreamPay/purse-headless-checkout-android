@@ -131,6 +131,7 @@ class RedirectReturnOutcomeTest {
     private fun validate(status: String, url: String) = """{"global_status":"$status","results":[],"redirection":{"url":"$url"}}"""
 
     private val confirmationPage = "https://api.purse-test.tech/api/v2/client-sessions/session-pp/redirection"
+    private val refusalPage = "https://psp.example.com/payment-refused?txn=1"
     private val challengePage = "https://acs.example-bank.com/challenge?txn=1"
     private val merchantReturn = "https://merchant.example.com/return?purse-redirection-data=eyJhbGciOiJIUzI1NiJ9.e30.sig"
 
@@ -302,6 +303,38 @@ class RedirectReturnOutcomeTest {
 
         assertEquals(RedirectAction.Get(challengePage), run.launched)
         assertTrue(run.outcomes.isEmpty())
+    }
+
+    /** SDK-12920: `/validate`'s refusal is the outcome, whichever page the platform shows after it. */
+    @Test
+    fun `a refusal stays the outcome whatever page follows it and however that page ends`() {
+        val endings = listOf(
+            RedirectionCheckoutResult.Approved(merchantReturn),
+            RedirectionCheckoutResult.Canceled,
+            RedirectionCheckoutResult.Failed("the payment page did not load"),
+        )
+        for (status in listOf("FAILED", "ERROR")) {
+            for (page in listOf(confirmationPage, refusalPage)) {
+                for (ending in endings) {
+                    ValidateGuard.reset()
+                    val run = payUntilRedirect(validate(status, page))
+                    assertEquals("followed, as on web", RedirectAction.Get(page), run.launched)
+                    assertTrue("nothing reported while the page is open", run.outcomes.isEmpty())
+
+                    run.coordinator.onRedirectReturn(ending)
+
+                    val outcome = run.outcomes.single()
+                    assertTrue("$status, $page, $ending ended as $outcome", outcome is PaymentOutcome.Completed)
+                    assertEquals(status, (outcome as PaymentOutcome.Completed).result.globalStatus)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a refusal whose page cannot open still ends on the refusal`() {
+        val run = payUntilRedirect(validate("FAILED", refusalPage), launcher = { error("no Activity to handle it") })
+        assertEquals(PaymentStatus.FAILED, (run.outcomes.single() as PaymentOutcome.Completed).status)
     }
 
     @Test
