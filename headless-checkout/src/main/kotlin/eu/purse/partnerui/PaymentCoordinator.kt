@@ -2,7 +2,7 @@
 // Same: `/validate` through the checkout, then web's `manageRedirection` on the answer.
 // Differs: Activity-result launchers and an in-app WebView stand in for page navigation; a
 //          returned redirect is reported as "came back", never as the payment outcome — except
-//          after the Purse confirmation page, where `/validate` already settled it, and on a
+//          after the Purse confirmation page or a refusal, where `/validate` already settled it, and on a
 //          redirect the merchant's hook took over, which concludes at once like web's submit.
 package eu.purse.partnerui
 
@@ -51,8 +51,9 @@ abstract class PaymentCoordinator protected constructor(
     protected var submitting = false
 
     /**
-     * `/validate`'s answer while the shopper is on the Purse confirmation page (SDK-12583 #12): the
-     * session's one validation is spent, so however the page ends the attempt concludes on it —
+     * `/validate`'s answer while the shopper is on a page that cannot change it — the Purse
+     * confirmation page (SDK-12583 #12), or any page after a refusal (SDK-12920): the session's one
+     * validation is spent, so however the page ends the attempt concludes on it —
      * see [concludeBehindConfirmation]. Lost with this coordinator (a host Activity recreated
      * meanwhile): the return then falls back to [PaymentOutcome.ReturnedFromRedirect], which the
      * merchant confirms from its backend as usual.
@@ -219,7 +220,7 @@ abstract class PaymentCoordinator protected constructor(
      * answer the redirect follows, `null` past a step of the subclass's ([continueToRedirection]).
      */
     private suspend fun follow(action: RedirectAction, result: ValidationResult?, host: PluginHost) {
-        behindConfirmation = result?.takeIf { action.isPurseConfirmationPage() }
+        behindConfirmation = result?.takeIf { it.status in REFUSED_STATUSES || action.isPurseConfirmationPage() }
         // The merchant's onRedirection hook goes first (web's redirectionHandler); the SDK's WebView
         // opens only when the hook declines.
         val outcome = try {
@@ -227,10 +228,10 @@ abstract class PaymentCoordinator protected constructor(
         } catch (e: CancellationException) {
             throw e // only the host scope's own cancellation gets this far: nobody is left to tell
         } catch (e: Exception) {
-            // The WebView could not open. Behind the confirmation page that changes nothing: the
-            // payment already went through /validate, so never report it as a failed attempt.
+            // The WebView could not open. Behind the confirmation page, or after a refusal, that
+            // changes nothing: /validate already answered, so never report it as a failed attempt.
             if (!concludesOnReturn) throw e
-            Log.w(tag, "the confirmation page did not open: ${e.message}")
+            Log.w(tag, "the page after /validate's answer did not open: ${e.message}")
             submitting = false
             concludeBehindConfirmation(returnUrl = null)
             return
@@ -272,7 +273,7 @@ abstract class PaymentCoordinator protected constructor(
         }
     }
 
-    /** End an attempt whose `/validate` sent the shopper through the Purse confirmation page: see [concludedOn]. */
+    /** End an attempt whose `/validate` answer the page in front of the shopper cannot change: see [concludedOn]. */
     private fun concludeBehindConfirmation(returnUrl: String?) {
         val answer = behindConfirmation
         val afterStep = pastValidation
@@ -283,8 +284,8 @@ abstract class PaymentCoordinator protected constructor(
 
     /**
      * The outcome of an attempt that ends on `/validate`'s [answer] while a page is still in front of
-     * the shopper — the Purse confirmation page, or any redirect the merchant's `onRedirection` hook
-     * took over or threw on. A final answer (`SUCCESS`, `FAILED`, `ERROR`) is the outcome:
+     * the shopper — the Purse confirmation page, any page after a refusal, or any redirect the
+     * merchant's `onRedirection` hook took over or threw on. A final answer (`SUCCESS`, `FAILED`, `ERROR`) is the outcome:
      * [PaymentOutcome.Completed]. A pending one (`WAITING`, `UNCERTAIN`, unknown) is still a payment
      * in flight, never a cancel or a failure — the validation is spent — so it ends as
      * [PaymentOutcome.ReturnedFromRedirect], confirmed from the merchant's backend. No [answer] past a
@@ -304,8 +305,8 @@ abstract class PaymentCoordinator protected constructor(
      * challenge's final redirect is built server-side and can land on a URL this client cannot
      * read, so the merchant's backend confirms the real outcome, never inferred here.
      *
-     * The exception is the Purse confirmation page (SDK-12583 #12): `/validate` had already
-     * answered before it, so however the page ended — returned, closed or failed to load, none of
+     * The exception is the Purse confirmation page (SDK-12583 #12), and any page that follows a
+     * refusal (`FAILED`, `ERROR`; SDK-12920): `/validate` had already answered before it, so however the page ended — returned, closed or failed to load, none of
      * which changes the payment — the attempt concludes on that answer ([concludeBehindConfirmation]):
      * [PaymentOutcome.Completed] when it is final, [PaymentOutcome.ReturnedFromRedirect] when it is
      * still pending. Not when the SDK did not open the page itself: the attempt then concluded as
@@ -331,5 +332,11 @@ abstract class PaymentCoordinator protected constructor(
     private companion object {
         /** `/validate` statuses that settle the payment; anything else is still pending. */
         val FINAL_STATUSES = setOf(PaymentStatus.SUCCESS, PaymentStatus.FAILED, PaymentStatus.ERROR)
+
+        /**
+         * Final whatever page follows. Not `SUCCESS`: `/validate` also answers it when a 3-D Secure
+         * challenge is still to come, so only the Purse confirmation page settles that one.
+         */
+        val REFUSED_STATUSES = setOf(PaymentStatus.FAILED, PaymentStatus.ERROR)
     }
 }
