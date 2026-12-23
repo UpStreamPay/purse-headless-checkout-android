@@ -177,7 +177,8 @@ The coordinator follows it like any redirect, as web does, then reports `/valida
 `PaymentOutcome.Completed` however the page ended — returned, closed, failed to load or never
 opened — when that answer is final (`SUCCESS`, `FAILED`, `ERROR`) (SDK-12583 #12). A pending answer
 ends as `ReturnedFromRedirect` in all those cases, never `Canceled` or `Failed`: the validation is
-spent. A page your `onRedirection` hook took over concludes the same way, at once (SDK-12826). If the host Activity was
+spent. A refusal (`FAILED`, `ERROR`) concludes the same way behind any page, not only this one
+(SDK-12920). A page your `onRedirection` hook took over concludes the same way, at once (SDK-12826). If the host Activity was
 recreated meanwhile, that answer is gone and the return falls back to `ReturnedFromRedirect`.
 
 ### Reading the session's transactions — operations, not payments

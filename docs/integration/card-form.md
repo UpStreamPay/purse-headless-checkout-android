@@ -51,7 +51,9 @@ card.errorMessage(cardNumber)?.let { Text(it, color = MaterialTheme.colorScheme.
 
 Unlike iOS, paying is **one** call: `card.submit()` tokenizes, runs `/validate` through
 the host and follows a 3-D Secure redirect, reporting the `PaymentOutcome` on the listener. It is a
-no-op while the form is not valid.
+no-op while the form is not valid. A refused card arrives there too, as `Completed` with `isSuccess`
+`false`, never as the return of `submit()`:
+[when a refused payment is reported](consumer-api.md#when-a-refused-payment-is-reported).
 
 ## Names, test tags and language
 

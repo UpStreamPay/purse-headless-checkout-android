@@ -533,7 +533,7 @@ sealed class PaymentOutcome {
 
 | Outcome | Meaning |
 |---|---|
-| `Completed(result)` | `/validate` answered without a redirect, or with a final status (`SUCCESS`, `FAILED`, `ERROR`) and Purse's own confirmation page (`…/client-sessions/{id}/redirection`, e.g. a TEST card): the SDK follows that page, as web does, and reports `/validate`'s answer once the shopper is back. Also a final status behind a redirect your `onRedirection` hook took over, reported at once. `result.status` is the API's verdict (`PaymentStatus.SUCCESS`, `FAILED`, `ERROR`, `UNCERTAIN`, `WAITING`; `UNKNOWN` for a value this SDK doesn't know, the raw string stays on `result.globalStatus`). A non-`SUCCESS` status is a declined payment, not an error. |
+| `Completed(result)` | `/validate` answered without a redirect, or with a final status (`SUCCESS`, `FAILED`, `ERROR`) and Purse's own confirmation page (`…/client-sessions/{id}/redirection`, e.g. a TEST card): the SDK follows that page, as web does, and reports `/validate`'s answer once the shopper is back. A refusal (`FAILED`, `ERROR`) ends this way whatever page follows it, and however that page ends. Also a final status behind a redirect your `onRedirection` hook took over, reported at once. `result.status` is the API's verdict (`PaymentStatus.SUCCESS`, `FAILED`, `ERROR`, `UNCERTAIN`, `WAITING`; `UNKNOWN` for a value this SDK doesn't know, the raw string stays on `result.globalStatus`). A non-`SUCCESS` status is a declined payment, not an error. |
 | `ReturnedFromRedirect(returnUrl)` | The shopper came back into the app — **not** that the payment succeeded. Don't render it as either success or failure; ask your backend ([recipe 9](recipes.md#9-confirm-after-a-redirect-ask-your-backend)). `returnUrl` is the URL they came back on; when it carries `purse-redirection-data` (the signed token a web return page gets), forward it to your backend: the SDK does not verify it. `null` after process death, and when your `onRedirection` hook took a redirect over while `/validate` was still pending (`WAITING`, `UNCERTAIN`) — reported at once, the shopper being on your page. |
 | `Canceled` | The shopper backed out (sheet dismissed, approval abandoned, redirect page closed, Klarna declined to authorize). The split is untouched; they may try again. |
 | `Failed(error)` | The attempt produced no payment. `error` is typed: the checkout's own exceptions (`PurseCheckoutException.*`, `PaymentApiException`) as they are, a partner SDK failure as `PartnerUiException` (code `PARTNER_UI_ERROR`, the partner's exception as `cause`). A `ValidateFailed` whose `outcomeUnknown` is `true` must be confirmed from your backend before showing a failure. |
@@ -548,6 +548,23 @@ when (outcome) {
     is PaymentOutcome.Failed -> if (outcome.error is ValidateFailed && outcome.error.outcomeUnknown) Unconfirmed else Failed(outcome.error)
 }
 ```
+
+#### When a refused payment is reported
+
+`submit()` returns nothing. A refusal always arrives on `onOutcome`, as `Completed` with `isSuccess`
+`false` — same type, same moment, on Android and iOS and for every PSP (SDK-12920):
+
+| `/validate` | You get | When |
+|---|---|---|
+| `FAILED` or `ERROR`, no page to show | `Completed(FAILED / ERROR)` | at once |
+| `FAILED` or `ERROR` with a page to show — the usual case: Purse's confirmation page, which leads back to your return URL | `Completed(FAILED / ERROR)` | once that page ends: the shopper is back, closed it, or it failed to load |
+| the same, the page taken over by your `onRedirection` hook | `Completed(FAILED / ERROR)` | at once |
+| `SUCCESS` then a 3-D Secure challenge, refused there | `ReturnedFromRedirect` | on the return: only your backend knows |
+| an HTTP error, no answer about the payment | `Failed(ValidateFailed)` | at once |
+
+`SUCCESS` means `/validate` was accepted, not that the bank authorized the payment: some PSPs settle, or
+refuse, afterwards (Ingenico answers `SUCCESS` to a payment it then refuses). Confirm every order from
+your backend, a `Completed` with `isSuccess` included.
 
 A `Failed` before any submit (a widget that fails to load, a `/init` that throws) is not a failed
 payment either — the item is disabled on `paymentMethods` with the matching state; leave the shopper
