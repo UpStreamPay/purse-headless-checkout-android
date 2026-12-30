@@ -427,8 +427,11 @@ class CardCoordinator internal constructor(
         dispatch(PluginEvent.Redirect)
         listener.onRequiresAction()
         // Outlives this coordinator: if the Activity is recreated under the challenge, the
-        // composition — and this coroutine — goes, and nothing would ever end the attempt.
-        markChallengePending(true)
+        // composition — and this coroutine — goes, and nothing would ever end the attempt. The
+        // in-memory set tells a coordinator built meanwhile that this one is still alive to end it.
+        val sessionId = runCatching { cardHost.buildContext().session.id }.getOrNull()
+        markChallengePending(sessionId)
+        sessionId?.let(liveChallenges::add)
         val outcome = try {
             val activity = androidContext.findActivity() ?: error("no Activity to show the 3-D Secure challenge over")
             val challenge = sdk.challenge(challengeData, activity)
@@ -442,8 +445,10 @@ class CardCoordinator internal constructor(
             challengeCutShort(e)
         } catch (e: Exception) {
             challengeCutShort(e)
+        } finally {
+            sessionId?.let(liveChallenges::remove)
         }
-        markChallengePending(false)
+        markChallengePending(null)
         submitting = false
         listener.onOutcome(outcome)
         return true
@@ -457,13 +462,17 @@ class CardCoordinator internal constructor(
         return PaymentOutcome.ReturnedFromRedirect(null)
     }
 
-    /** Records in the checkout (kept across a recreated Activity and its saved state) that a challenge is up. */
-    private fun markChallengePending(pending: Boolean) {
+    /**
+     * Records in the checkout (kept across a recreated Activity and its saved state) that a challenge
+     * is up on [sessionId]'s payment; `null` clears it. The session id keeps a marker a later
+     * `setSession` carried over from concluding a payment it never belonged to.
+     */
+    private fun markChallengePending(sessionId: String?) {
         runCatching {
             val collected = cardHost.buildContext().collected
             cardHost.setCollected(
-                if (pending) {
-                    collected + (CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING to true)
+                if (sessionId != null) {
+                    collected + (CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING to sessionId)
                 } else {
                     collected - CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING
                 },
@@ -477,13 +486,17 @@ class CardCoordinator internal constructor(
      * the session's validation is spent: the attempt ends as [PaymentOutcome.ReturnedFromRedirect],
      * confirmed from the merchant's backend, and the submit guard stays up (a second `/validate`
      * would be refused). Called once when the coordinator is first composed.
+     *
+     * Not when a coordinator of this process still awaits that challenge (a new host for the same
+     * item while the old composition lives on): that one ends the attempt itself. A marker from
+     * another session (carried over by `setSession`) is dropped without an outcome.
      */
     internal fun concludeInterruptedChallenge() {
-        val pending = runCatching {
-            cardHost.buildContext().collected[CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING] == true
-        }.getOrDefault(false)
-        if (!pending) return
-        markChallengePending(false)
+        val context = runCatching { cardHost.buildContext() }.getOrNull() ?: return
+        val marker = context.collected[CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING] as? String ?: return
+        if (marker in liveChallenges) return
+        markChallengePending(null)
+        if (marker != context.session.id) return
         submitting = true
         listener.onOutcome(PaymentOutcome.ReturnedFromRedirect(null))
     }
@@ -558,6 +571,14 @@ class CardCoordinator internal constructor(
             },
         )
         capture(cardHost)
+    }
+
+    private companion object {
+        /**
+         * Sessions whose Purse 3DS challenge a coordinator of this process is still awaiting. Main
+         * thread only (the coordinator's scope and its `LaunchedEffect`).
+         */
+        val liveChallenges = mutableSetOf<String>()
     }
 }
 

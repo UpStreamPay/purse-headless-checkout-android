@@ -195,8 +195,9 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
         internal const val COLLECTED_THREEDS_SDK = "cardThreeDSSdk"
 
         /**
-         * Purse 3DS: a native challenge is on screen. Kept in the checkout so a coordinator rebuilt
-         * under it (Activity recreated) ends the attempt instead of leaving it hanging.
+         * Purse 3DS: a native challenge is on screen for the session whose id is the value. Kept in
+         * the checkout so a coordinator rebuilt under it (Activity recreated) ends the attempt
+         * instead of leaving it hanging.
          */
         internal const val COLLECTED_THREEDS_CHALLENGE_PENDING = "cardThreeDSChallengePending"
 

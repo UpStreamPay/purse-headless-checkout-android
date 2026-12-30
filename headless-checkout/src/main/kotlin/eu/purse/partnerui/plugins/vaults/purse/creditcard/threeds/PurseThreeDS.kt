@@ -66,16 +66,15 @@ internal object PurseThreeDS {
 
     /**
      * Whether a Secure Fields 3DS error says Purse 3DS cannot run at all for this checkout — no 3DS
-     * artifact, no app SDK configuration or gateway key, the 3DS SDK failing to start even on its
-     * retry, the entity's 3DS configuration incomplete on Purse's side ("do not retry"): a card form
-     * that will never pay on this session. A card the issuer does not enrol, or a network blip, is
-     * not: the shopper may retry with the same form.
+     * artifact, no app SDK configuration or gateway key, the entity's 3DS configuration incomplete on
+     * Purse's side ("do not retry"): a card form that will never pay on this session. A card the
+     * issuer does not enrol, a network blip, or the 3DS SDK failing to start (it can time out
+     * offline; Secure Fields retries it on every submit) is not: the shopper may retry the form.
      */
     fun isIntegrationError(error: ThreeDSError): Boolean =
         error is ThreeDSError.ProviderUnavailable ||
             error is ThreeDSError.ConfigurationMissing ||
             error is ThreeDSError.ApiKeyMissing ||
-            error is ThreeDSError.InitializationFailed ||
             error is ThreeDSError.NotConfigured
 
     /**
