@@ -46,6 +46,7 @@ both: `PARTNER_UI_FATAL_ERROR`, out of the split, refused for the session (Andro
 | Card, `sdpx` template: sipsv2, sogenactif, mercanet | ✅ | ❌ | |
 | Card, `lyra` template: lyra, payzen, sogecommerce, systempay, scellius | ✅ Krypton form | ❌ | |
 | Card, external 3DS extras: payline, centralpay, axepta, worldpay, cybersource, lyra family | ✅ via `vaultExtras` | ✅ `threeds/` (SDK-12710) | Hidden collection frame + full-screen challenge Activity; no popup mode. See [card-purse-vault §12](plugins/card-purse-vault.md#psp-3ds). |
+| Card, Purse 3DS (`three_ds_settings.vendor = NETCETERA`) | ✅ Secure Fields web, challenge in an iframe | ✅ Secure Fields Android 1.6 + `securefields-android-3ds`, native challenge (SDK-12707) | App channel: `partner_data.sdk`, no `browser`; needs a `device_channel: APP` session. See [card-purse-vault §13](plugins/card-purse-vault.md#purse-3ds). |
 | Any `creditcard` with `integration_mode = redirection` (e.g. ACI) | ✅ | ✅ generic redirection | |
 
 ### Wallets and x-pays

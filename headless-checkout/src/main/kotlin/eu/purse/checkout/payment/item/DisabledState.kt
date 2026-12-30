@@ -38,6 +38,7 @@ sealed class DisabledState(val code: Code) {
         PLUGIN_INCOMPATIBLE,
         TOKEN_INIT_FAILED,
         PARTNER_UI_FATAL_ERROR,
+        SAVED_CARD_NOT_ELIGIBLE,
         PARTNER_UI_RECOVERABLE_ERROR,
         FATAL_ERROR_BEFORE_RENDER,
         SUBMITTING,
@@ -102,6 +103,15 @@ sealed class DisabledState(val code: Code) {
             "An unexpected error occurred in the payment form. The payment method has been deactivated."
     }
 
+    /**
+     * Purse 3-D Secure will not authenticate this saved card (`PluginEvent.SavedCardNotEligible`).
+     * Final for the session and set on the token alone: the method it belongs to — its card form —
+     * stays usable. Web's `SAVED_CARD_NOT_ELIGIBLE`.
+     */
+    data object SavedCardNotEligible : DisabledState(Code.SAVED_CARD_NOT_ELIGIBLE) {
+        override val message = "This card can't be used for this payment. Please use another card."
+    }
+
     /** A partner plugin reported a failure it expects to come back from without a restart. */
     data class PartnerUiRecoverableError(val reason: String? = null) : DisabledState(Code.PARTNER_UI_RECOVERABLE_ERROR) {
         override val message get() = "This payment method is temporarily unavailable."
@@ -136,6 +146,7 @@ sealed class DisabledState(val code: Code) {
         val TECHNICALLY_DISABLED_CODES: Set<Code> = setOf(
             Code.TOKEN_INIT_FAILED,
             Code.PARTNER_UI_FATAL_ERROR,
+            Code.SAVED_CARD_NOT_ELIGIBLE,
         )
 
         /** Web `ShouldClearUIDisabledStatesCodes`. */

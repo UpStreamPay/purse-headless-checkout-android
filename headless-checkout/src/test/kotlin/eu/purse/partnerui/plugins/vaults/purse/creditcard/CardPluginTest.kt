@@ -5,6 +5,7 @@ import eu.purse.core.api.PaymentApiClient
 import eu.purse.core.payment.Method
 import eu.purse.core.payment.Partner
 import eu.purse.core.session.LegacyPaymentSession
+import eu.purse.core.session.ThreeDsSettings
 import eu.purse.partnerui.PartnerUiContext
 import eu.purse.partnerui.PayToken
 import eu.purse.partnerui.PluginOptions
@@ -15,6 +16,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,10 +39,11 @@ class CardPluginTest {
         collected: Map<String, Any?>,
         token: PayToken? = null,
         apiRoot: String = "https://api.example",
+        threeDsVendor: String? = null,
     ) = PartnerUiContext(
         partner = Partner.Purse,
         method = Method.CreditCard,
-        session = session,
+        session = session.copy(threeDsSettings = threeDsVendor?.let { ThreeDsSettings(it) }),
         amount = BigDecimal("4.80"),
         api = PaymentApiClient("k", apiRoot, "e", "s-1"),
         collected = collected,
@@ -99,6 +102,105 @@ class CardPluginTest {
 
             assertEquals("tok-1", item.paymentData.getString("token"))
             assertEquals("ua", item.toJson().getJSONObject("partner_data").getJSONObject("browser").getString("user_agent"))
+        }
+    }
+
+    // SDK-12707, orchestration-api doc/3DS/13 §5a: on a NETCETERA session the app channel's block.
+    private val sdkBlock = JSONObject()
+        .put("app_id", "app-1").put("transaction_id", "tx-1").put("reference_number", "ref-1")
+        .put("encrypted_data", "jwe").put("ephemeral_public_key", JSONObject().put("kty", "EC"))
+
+    @Test
+    fun `a fresh card on a Purse 3DS session sends the trans id and partner_data sdk, never browser`() = runBlocking {
+        FakePaymentApi().use { api ->
+            val collected = mapOf(
+                CardPlugin.COLLECTED_TOKEN to "vft-1",
+                CardPlugin.COLLECTED_BIN to "492925",
+                CardPlugin.COLLECTED_NETWORK to "VISA",
+                CardPlugin.COLLECTED_BROWSER to browser,
+                CardPlugin.COLLECTED_THREEDS_TRANS_ID to "3ds-tx",
+                CardPlugin.COLLECTED_THREEDS_SDK to sdkBlock,
+            )
+
+            val item = CardPlugin(Partner.Purse)
+                .preValidation(context(collected, apiRoot = api.apiRoot, threeDsVendor = "NETCETERA")).toJson()
+
+            val paymentData = item.getJSONObject("payment_data")
+            assertEquals("vft-1", paymentData.getString("vault_vendor_token_id"))
+            assertEquals("3ds-tx", paymentData.getString("three_ds_server_trans_id"))
+            assertEquals("492925", paymentData.getJSONObject("card").getString("bin"))
+            val partnerData = item.getJSONObject("partner_data")
+            assertFalse("browser is refused on an app transaction (400)", partnerData.has("browser"))
+            assertEquals("tx-1", partnerData.getJSONObject("sdk").getString("transaction_id"))
+            assertEquals("EC", partnerData.getJSONObject("sdk").getJSONObject("ephemeral_public_key").getString("kty"))
+            assertTrue("no /3ds/init, no /init", api.requests.isEmpty())
+        }
+    }
+
+    @Test
+    fun `a saved card on a Purse 3DS session pays with its wallet id and the trans id`() = runBlocking {
+        FakePaymentApi().use { api ->
+            val needsCvv = PayToken(value = "tok-value", requiresCvv = true, walletTokenId = "wallet-id")
+            val collected = mapOf(
+                CardPlugin.COLLECTED_TOKEN to "cvv-vft",
+                CardPlugin.COLLECTED_THREEDS_TRANS_ID to "3ds-tx",
+                CardPlugin.COLLECTED_THREEDS_SDK to sdkBlock,
+            )
+
+            val item = CardPlugin(Partner.Purse)
+                .preValidation(context(collected, token = needsCvv, apiRoot = api.apiRoot, threeDsVendor = "NETCETERA"))
+                .toJson()
+
+            val paymentData = item.getJSONObject("payment_data")
+            assertEquals("the oneWallet id, not the value", "wallet-id", paymentData.getString("token"))
+            assertEquals("cvv-vft", paymentData.getString("vault_vendor_token_id"))
+            assertEquals("3ds-tx", paymentData.getString("three_ds_server_trans_id"))
+            assertFalse(item.getJSONObject("partner_data").has("browser"))
+            assertEquals("app-1", item.getJSONObject("partner_data").getJSONObject("sdk").getString("app_id"))
+        }
+    }
+
+    @Test
+    fun `validateUi refuses a Purse 3DS item the coordinator never versioned, saved card without CVV included`() = runBlocking {
+        val plugin = CardPlugin(Partner.Purse)
+        val noCvv = PayToken(value = "tok-1", requiresCvv = false, walletTokenId = "wallet-id")
+        val versioned = mapOf(
+            CardPlugin.COLLECTED_TOKEN to "vft-1",
+            CardPlugin.COLLECTED_THREEDS_TRANS_ID to "3ds-tx",
+            CardPlugin.COLLECTED_THREEDS_SDK to sdkBlock,
+        )
+
+        assertFalse(plugin.validateUi(context(emptyMap(), token = noCvv, threeDsVendor = "NETCETERA")))
+        assertFalse(plugin.validateUi(context(mapOf(CardPlugin.COLLECTED_TOKEN to "vft-1"), threeDsVendor = "NETCETERA")))
+        assertTrue(plugin.validateUi(context(versioned, threeDsVendor = "NETCETERA")))
+        assertTrue(plugin.validateUi(context(versioned - CardPlugin.COLLECTED_TOKEN, token = noCvv, threeDsVendor = "NETCETERA")))
+        assertTrue("unchanged elsewhere", plugin.validateUi(context(emptyMap(), token = noCvv, threeDsVendor = "PARTNER")))
+    }
+
+    @Test
+    fun `a Purse 3DS session without a versioned transaction stops before validate`() {
+        FakePaymentApi().use { api ->
+            val collected = mapOf(CardPlugin.COLLECTED_TOKEN to "vft-1", CardPlugin.COLLECTED_BROWSER to browser)
+
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking {
+                    CardPlugin(Partner.Purse).preValidation(context(collected, apiRoot = api.apiRoot, threeDsVendor = "NETCETERA"))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a PARTNER 3DS session keeps partner_data browser and sends no trans id`() = runBlocking {
+        FakePaymentApi().use { api ->
+            val collected = mapOf(CardPlugin.COLLECTED_TOKEN to "vft-1", CardPlugin.COLLECTED_BROWSER to browser)
+
+            val item = CardPlugin(Partner.Purse)
+                .preValidation(context(collected, apiRoot = api.apiRoot, threeDsVendor = "PARTNER")).toJson()
+
+            assertFalse(item.getJSONObject("payment_data").has("three_ds_server_trans_id"))
+            assertEquals("ua", item.getJSONObject("partner_data").getJSONObject("browser").getString("user_agent"))
+            assertFalse(item.getJSONObject("partner_data").has("sdk"))
         }
     }
 

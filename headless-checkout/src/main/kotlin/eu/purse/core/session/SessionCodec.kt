@@ -1,6 +1,6 @@
 // Web: packages/headless-checkout `setSession(widgetData: string)` base64 decode
 // Same: same blob; `three_ds_settings` merged into the session as `session-utils` does.
-// Differs: nothing.
+// Differs: `app_sdk_configuration` (native apps only, ORC-2965) is kept for Secure Fields' 3DS.
 package eu.purse.core.session
 
 import eu.purse.core.environment.PurseEnvironment
@@ -41,6 +41,8 @@ object SessionCodec {
             paymentSession = LegacyPaymentSessionParser.parse(paymentSessionJson).copy(
                 threeDsSettings = json.optJSONObject("three_ds_settings")
                     ?.let { ThreeDsSettings(vendor = it.optStringOrNull("vendor")) },
+                appSdkConfiguration = json.optJSONObject("app_sdk_configuration")
+                    ?.let(AppSdkConfiguration::fromWidgetData),
             ),
             walletSession = json.optJSONObject("wallet_session")?.let { wallet ->
                 WalletSessionParams(

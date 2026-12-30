@@ -31,7 +31,8 @@ import org.json.JSONObject
  * [eu.purse.core.environment.PurseEnvironment.paymentApiRoot]). A trailing slash is tolerated.
  */
 class PaymentApiClient(
-    private val apiKey: String,
+    /** The session's gateway `api_key` — sent as `x-api-key`, and lent to Secure Fields' 3DS calls. */
+    internal val apiKey: String,
     apiRoot: String,
     private val entityId: String,
     private val sessionId: String,

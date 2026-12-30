@@ -1,7 +1,9 @@
 // Web: packages/partner-ui/src/plugins/vaults/purse/creditcard + generics/hostedfields
 // Same: token from the vault into /validate with `partner_data.browser`; saved token + CVV-only token side by side;
 // no /init (the bridge's `skipInit`), so /validate carries no step; the PSP's `external3DS.preValidate`
-// (`/3ds/init` + device-data collection, `utils.ts` `handleExternal3ds`) on a session without Purse 3DS.
+// (`/3ds/init` + device-data collection, `utils.ts` `handleExternal3ds`) on a session without Purse 3DS;
+// on a Purse 3DS session the trans id Secure Fields versioned (`handleExternal3ds`, `withSavedCardThreeDS`).
+// Differs: Purse 3DS sends the app channel's `partner_data.sdk` in place of `browser` (13 §5a).
 // Differs: Cybersource's `skipInit: false` `/init` is sent at submit, not when the form mounts.
 package eu.purse.partnerui.plugins.vaults.purse.creditcard
 
@@ -13,6 +15,7 @@ import eu.purse.partnerui.PartnerUiContext
 import eu.purse.partnerui.PartnerUiPlugin
 import eu.purse.partnerui.plugins.generics.redirection.RedirectionMapper
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.External3DSRegistry
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.PurseThreeDS
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSRunner
 import org.json.JSONObject
 
@@ -39,8 +42,17 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
      * requires its CVV ([eu.purse.partnerui.PayToken.requiresCvv]) needs the CVV-only form's vault
      * token exactly like a fresh card needs the full form's.
      */
-    override suspend fun validateUi(context: PartnerUiContext): Boolean =
-        context.token?.requiresCvv == false || context.collected[COLLECTED_TOKEN] is String
+    override suspend fun validateUi(context: PartnerUiContext): Boolean {
+        // Purse 3DS: nothing pays without the transaction the coordinator's submit() versioned —
+        // Orchestration refuses the /validate — so its absence is the same "form never submitted"
+        // refusal (a typed ValidateFailed), saved card with no CVV included.
+        if (PurseThreeDS.isActive(context) &&
+            !PurseThreeDS.hasTransaction(context.collected, COLLECTED_THREEDS_TRANS_ID, COLLECTED_THREEDS_SDK)
+        ) {
+            return false
+        }
+        return context.token?.requiresCvv == false || context.collected[COLLECTED_TOKEN] is String
+    }
 
     /**
      * `partner_data.browser` ([COLLECTED_BROWSER]) rides on `/validate`, fresh card and saved token
@@ -52,6 +64,8 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
     override suspend fun preValidation(context: PartnerUiContext): ValidateItemPayload {
         val browser = context.collected[COLLECTED_BROWSER] as? JSONObject
             ?: RedirectionMapper.fallbackBrowserData(context.options.locale)
+        val purseThreeDS = purseThreeDS(context)
+        val partnerData = purseThreeDS?.partnerData ?: RedirectionMapper.partnerDataFor(browser)
 
         // Saved token (card-on-file): the opaque token value plus the card metadata travels straight
         // into payment_data (web's patchItemPayloadWithToken). When the token still needs its CVV,
@@ -64,12 +78,19 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
             } else {
                 null
             }
+            val paymentData = CardMapper.buildTokenPaymentData(token, cvvVaultToken)
+            purseThreeDS?.let {
+                // Orchestration keys a Purse 3DS saved card on its oneWallet id, not its value (web's
+                // withSavedCardThreeDS): the id is what submitSavedCard versioned.
+                paymentData.put("token", token.walletTokenId ?: error("saved card without its wallet id"))
+                paymentData.put("three_ds_server_trans_id", it.transId)
+            }
             val item = ItemPayload(
                 partner = partner,
                 method = method,
                 amount = context.amount,
-                paymentData = CardMapper.buildTokenPaymentData(token, cvvVaultToken),
-                partnerData = RedirectionMapper.partnerDataFor(browser),
+                paymentData = paymentData,
+                partnerData = partnerData,
             )
             return withExternal3DS(item, context, hasVaultToken = cvvVaultToken != null)
         }
@@ -79,14 +100,36 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
         val bin = context.collected[COLLECTED_BIN] as? String
         val selectedNetwork = context.collected[COLLECTED_NETWORK] as? String
 
+        val paymentData = CardMapper.buildValidatePaymentData(vaultVendorTokenId, bin, selectedNetwork)
+        purseThreeDS?.let { paymentData.put("three_ds_server_trans_id", it.transId) }
         val item = ItemPayload(
             partner = partner,
             method = method,
             amount = context.amount,
-            paymentData = CardMapper.buildValidatePaymentData(vaultVendorTokenId, bin, selectedNetwork),
-            partnerData = RedirectionMapper.partnerDataFor(browser),
+            paymentData = paymentData,
+            partnerData = partnerData,
         )
         return withExternal3DS(item, context, hasVaultToken = true)
+    }
+
+    /** What Secure Fields' Purse 3DS chain produced for this payment ([CardCoordinator] collects it). */
+    private class PurseThreeDSData(val transId: String, sdk: JSONObject) {
+        /** The app channel's block, in place of `browser`: Orchestration refuses `browser` on an app transaction. */
+        val partnerData: JSONObject = JSONObject().put("sdk", sdk)
+    }
+
+    /**
+     * The Purse 3DS transaction collected for this payment, on a session where Purse runs 3-D
+     * Secure — `null` on any other session, which keeps `partner_data.browser` as before. A Purse
+     * 3DS session without a transaction cannot pay: Orchestration refuses the `/validate`
+     * (`three_ds_server_trans_id` required), so the attempt stops here.
+     */
+    private fun purseThreeDS(context: PartnerUiContext): PurseThreeDSData? {
+        if (!PurseThreeDS.isActive(context)) return null
+        val transId = context.collected[COLLECTED_THREEDS_TRANS_ID] as? String
+        val sdk = context.collected[COLLECTED_THREEDS_SDK] as? JSONObject
+        check(transId != null && sdk != null) { "Purse 3DS transaction missing — version the card with Secure Fields before submitting" }
+        return PurseThreeDSData(transId, sdk)
     }
 
     /**
@@ -144,6 +187,19 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
         const val COLLECTED_BIN = "cardBin"
         const val COLLECTED_NETWORK = "selected_network"
         const val COLLECTED_BROWSER = "cardBrowser"
+
+        /** Purse 3DS: Secure Fields' `threeDSServerTransID`, sent as `payment_data.three_ds_server_trans_id`. */
+        internal const val COLLECTED_THREEDS_TRANS_ID = "cardThreeDSServerTransId"
+
+        /** Purse 3DS: Secure Fields' `sdk` block (`ThreeDSSdkBlock.toJson()`), sent as `partner_data.sdk`. */
+        internal const val COLLECTED_THREEDS_SDK = "cardThreeDSSdk"
+
+        /**
+         * Purse 3DS: a native challenge is on screen for the session whose id is the value. Kept in
+         * the checkout so a coordinator rebuilt under it (Activity recreated) ends the attempt
+         * instead of leaving it hanging.
+         */
+        internal const val COLLECTED_THREEDS_CHALLENGE_PENDING = "cardThreeDSChallengePending"
 
         /**
          * The [ThreeDSRunner] the card form lends `preValidation` for a PSP's device-data collection.

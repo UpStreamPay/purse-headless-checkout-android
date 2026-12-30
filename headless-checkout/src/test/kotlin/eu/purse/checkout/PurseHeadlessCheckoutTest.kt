@@ -477,6 +477,37 @@ class PurseHeadlessCheckoutTest {
         assertEquals(0, BigDecimal("4.80").compareTo(checkout.remainingAmountToPay.value))
     }
 
+    // SDK-12707: web's savedCardNotEligible — Purse 3DS will not authenticate this saved card.
+    @Test
+    fun `a saved card Purse 3DS refuses retires the token alone, its card form stays usable`() {
+        val checkout = checkout()
+        val token = checkout.paymentTokens.value.single()
+        checkout.setPrimaryToken(token)
+
+        checkout.pluginContext(token).dispatchEvent(PluginEvent.SavedCardNotEligible)
+
+        val retired = checkout.paymentTokens.value.single { it.id == token.id }
+        assertEquals(DisabledState.Code.SAVED_CARD_NOT_ELIGIBLE, retired.disabled?.code)
+        assertTrue(retired.disabled!!.isTechnicallyDisabled)
+        assertTrue("the token left the split", checkout.amountSplit.value.isEmpty())
+        assertNull(
+            "the method's card form is still selectable",
+            checkout.primaryMethods.single { it.id == token.methodId }.disabled,
+        )
+        assertThrows(PurseCheckoutException.MethodDisabled::class.java) { checkout.setPrimaryToken(retired) }
+    }
+
+    @Test
+    fun `a saved card hands the card plugin its wallet id and its network-token choice`() {
+        val token = checkout().paymentTokens.value.single()
+
+        val payToken = token.toPayToken()
+
+        assertEquals("Purse 3DS keys a saved card on its id, never its value", token.id, payToken.walletTokenId)
+        // network_token.available on the fixture, but not the method's network_token setting.
+        assertFalse(payToken.networkToken)
+    }
+
     @Test
     fun `a recoverable partner error dims the method and Ready brings it back`() {
         val checkout = checkout()

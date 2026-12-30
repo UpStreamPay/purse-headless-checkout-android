@@ -49,6 +49,16 @@ sealed class PluginEvent {
         override val code = "Cancelled"
     }
 
+    /**
+     * Purse 3-D Secure will not authenticate this saved card (Secure Fields' "not eligible": not
+     * saved through the Purse Vault, unknown brand, not the session's customer…). Web's
+     * `savedCardNotEligible`: the token is retired for the session, the card form of the same method
+     * still works — offer it instead. Nothing was sent to `/validate`, so the session is unspent.
+     */
+    data object SavedCardNotEligible : PluginEvent() {
+        override val code = "SavedCardNotEligible"
+    }
+
     /** The partner said the session is finished for good. */
     data object EndOfSession : PluginEvent() {
         override val code = "EndOfSession"

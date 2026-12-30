@@ -29,7 +29,9 @@ class AlfredClient(private val baseUrl: String) {
      * 1. `GET /order` → alfred's demo legacy order, wrapped as `{ "order": <legacyOrder> }`.
      * 2. `POST /orchestration_session` with that unwrapped legacy order as the body — alfred runs its
      *    own `fromLegacyOrder` conversion on it, so posting the *converted* order instead would
-     *    double-convert and fail.
+     *    double-convert and fail. `device_channel=APP`: this is a native app, so on a Purse 3DS
+     *    entity the session's `widget.data` carries `app_sdk_configuration`, the 3DS SDK's key
+     *    (ORC-2965; alfred forwards it since UpStreamPay/alfred#15, an older alfred ignores it).
      *
      * [Session.widgetData] is the base64 blob [eu.purse.checkout.PurseHeadlessCheckout.init] takes.
      * [Session.orchestrationSessionId] is the response's own top-level `id` (the v2 ClientSession id,
@@ -39,7 +41,7 @@ class AlfredClient(private val baseUrl: String) {
      */
     suspend fun createSession(): Session = withContext(Dispatchers.IO) {
         val legacyOrder = JSONObject(get("$baseUrl/order")).getJSONObject("order")
-        val session = JSONObject(post("$baseUrl/orchestration_session", legacyOrder.toString()))
+        val session = JSONObject(post("$baseUrl/orchestration_session?device_channel=APP", legacyOrder.toString()))
         Session(
             widgetData = session.getJSONObject("widget").getString("data"),
             orchestrationSessionId = session.optString("id").takeIf { it.isNotBlank() },

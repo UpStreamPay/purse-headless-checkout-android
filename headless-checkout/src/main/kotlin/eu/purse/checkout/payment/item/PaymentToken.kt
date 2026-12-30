@@ -98,6 +98,8 @@ data class PaymentToken(
         holderName = holderName.ifBlank { null },
         selectedNetwork = CardBrand.fromWire(brand).takeIf { it != CardBrand.UNKNOWN }?.wireValue,
         requiresCvv = requiresCvv,
+        walletTokenId = id,
+        networkToken = isVaultedCard && networkTokenAvailable && configuration.settings.networkToken,
     )
 
     companion object {

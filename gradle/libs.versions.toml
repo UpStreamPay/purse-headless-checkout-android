@@ -8,7 +8,9 @@ espressoCore = "3.7.0"
 appcompat = "1.8.0"
 material = "1.14.0"
 json = "20260814"
-securefields = "1.5.0"
+# 1.6.0 brings Purse 3DS (submit threeDSEnabled, submitSavedCard, challenge). Until it is released,
+# build Secure Fields main locally: SDK_VERSION=1.6.0-SNAPSHOT ./gradlew :securefields:publishToMavenLocal :securefields-3ds:publishToMavenLocal
+securefields = "1.6.0-SNAPSHOT"
 lifecycleRuntimeKtx = "2.10.0"
 startupRuntime = "1.2.0"
 coroutines = "1.11.0"
@@ -30,6 +32,7 @@ androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
 json = { group = "org.json", name = "json", version.ref = "json" }
 securefields-android = { group = "eu.purse", name = "securefields-android", version.ref = "securefields" }
+securefields-android-threeds = { group = "eu.purse", name = "securefields-android-3ds", version.ref = "securefields" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntimeKtx" }
 androidx-lifecycle-process = { group = "androidx.lifecycle", name = "lifecycle-process", version.ref = "lifecycleRuntimeKtx" }
 androidx-startup-runtime = { group = "androidx.startup", name = "startup-runtime", version.ref = "startupRuntime" }

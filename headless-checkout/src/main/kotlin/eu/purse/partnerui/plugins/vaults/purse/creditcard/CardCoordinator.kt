@@ -1,15 +1,19 @@
 // Web: packages/partner-ui/src/plugins/vaults/purse/creditcard + generics/hostedfields
 // Same: fresh card / token with CVV (`cvvOnly`) / token without CVV; tokenize, then /validate.
-// Differs: SecureFields Android (Compose) instead of iframes; the form's validity is pushed into
+// Differs: SecureFields Android (Compose) instead of iframes; Purse 3DS's challenge is native (Secure
+//          Fields' `challenge()`), not an iframe; the form's validity is pushed into
 //          the checkout through `PluginHost.setFulfilled` rather than refused at `setAsPrimarySource`;
 //          the PSP's 3-D Secure step after /validate (bridge `postValidate`) opens its own Activity.
 package eu.purse.partnerui.plugins.vaults.purse.creditcard
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,12 +34,15 @@ import eu.purse.partnerui.ThemeValues
 import eu.purse.partnerui.plugins.generics.redirection.RedirectionMapper
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.AfterValidate
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.External3DSRegistry
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.LiveChallenges
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.PurseThreeDS
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSChallenge
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSChallengeContract
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSChallengeResult
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.WebViewThreeDSRunner
 import eu.purse.partnerui.redirect.RedirectionCheckoutContract
 import eu.purse.securefields.SecureFieldsAndroid
+import eu.purse.securefields.SecureFieldsException
 import eu.purse.securefields.SecureFieldsListener
 import eu.purse.securefields.config.SecureFieldsConfig
 import eu.purse.securefields.config.SecureFieldsFieldsConfig
@@ -50,8 +57,16 @@ import eu.purse.securefields.model.Brand
 import eu.purse.securefields.model.SubmitOptions
 import eu.purse.securefields.model.SubmitResult
 import eu.purse.securefields.rememberSecureFields
+import eu.purse.securefields.threeds.ThreeDSError
+import eu.purse.securefields.threeds.ThreeDSSavedCard
+import eu.purse.securefields.threeds.ThreeDSSdkBlock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -106,16 +121,23 @@ fun rememberCardCoordinator(host: PluginHost, listener: PaymentElementListener):
             styles = theme.toVaultStyles(),
         )
     }
+    // Purse 3DS (`three_ds_settings.vendor` NETCETERA): Secure Fields needs the 3DS Mobile SDK's
+    // key (the session's app SDK configuration, ORC-2965) and the gateway api_key its
+    // `challenge-result` call is authenticated with. Lent on such a session only.
+    val purseThreeDS = remember(context) { PurseThreeDS.isActive(context) }
     val sdk = rememberSecureFields(
         config = config,
         environment = host.environment.toVaultEnvironment(),
         tenantId = context.vaultTenantId.orEmpty(),
+        apiKey = if (purseThreeDS) context.api.apiKey else null,
         monitoringEnabled = false,
+        appSdkConfiguration = if (purseThreeDS) context.session.appSdkConfiguration?.encoded else null,
     )
 
     val coordinator = remember(sdk, host) {
-        CardCoordinator(sdk, host, androidContext, mode, payToken, theme, texts, scope, listener)
+        CardCoordinator(sdk, host, androidContext, mode, payToken, theme, texts, scope, listener, purseThreeDS)
     }
+    LaunchedEffect(coordinator) { coordinator.concludeInterruptedChallenge() }
     val redirectLauncher = rememberLauncherForActivityResult(RedirectionCheckoutContract()) { coordinator.onRedirectReturn(it) }
     coordinator.launchRedirect = { action -> redirectLauncher.launch(action) }
     val challengeLauncher = rememberLauncherForActivityResult(ThreeDSChallengeContract()) { coordinator.onThreeDSChallengeReturn(it) }
@@ -173,6 +195,11 @@ class CardCoordinator internal constructor(
     internal val texts: ResolvedCardTexts,
     private val scope: CoroutineScope,
     listener: PaymentElementListener,
+    /**
+     * Purse, not the PSP, runs 3-D Secure on this session ([PurseThreeDS.isActive]): Secure Fields
+     * versions the card before `/validate`, and a `C` verdict runs its native challenge after.
+     */
+    private val purseThreeDS: Boolean = false,
 ) : PaymentCoordinator(scope, listener) {
 
     override val tag = "CardCoordinator"
@@ -255,6 +282,14 @@ class CardCoordinator internal constructor(
         if (submitting) return
         if (mode == Mode.TOKEN_NO_CVV) {
             submitting = true
+            if (purseThreeDS) {
+                // Purse 3DS versions the saved card first (no form, no tokenization).
+                launchAttempt {
+                    val threeDS = versionSavedCard() ?: return@launchAttempt
+                    collectAndCapture(tokenized = null, selectedNetwork = payToken?.selectedNetwork, threeDS = threeDS)
+                }
+                return
+            }
             // Runs on the caller's click, not in a launched `try`: building the context throws once
             // the checkout is torn down, and that must reach onSubmitFailed, not the app.
             try {
@@ -271,33 +306,83 @@ class CardCoordinator internal constructor(
             return
         }
         submitting = true
+        launchAttempt { tokenizeAndCapture() }
+    }
+
+    /** Runs one attempt off the click; anything it throws ends the attempt as a failure. */
+    private fun launchAttempt(block: suspend () -> Unit) {
         scope.launch {
             try {
-                val submitOptions = when (mode) {
-                    // `selected_network` is the Payment API's scheme vocabulary, not SecureFields' Brand.
-                    // `saveToken` forwards the checkout's registration decision (web's `client.submit({saveToken})`).
-                    Mode.FRESH_CARD -> SubmitOptions(
-                        selectedNetwork = selectedBrand?.toGatewayScheme(),
-                        saveToken = cardHost.buildContext().register,
-                    )
-                    Mode.TOKEN_CVV, Mode.TOKEN_NO_CVV -> SubmitOptions(selectedNetwork = null, saveToken = false)
-                }
-                when (val tokenized = withContext(Dispatchers.IO) { sdk.submit(submitOptions) }) {
-                    is SubmitResult.Success -> collectAndCapture(
-                        tokenized,
-                        selectedNetwork = if (mode == Mode.FRESH_CARD) submitOptions.selectedNetwork else payToken?.selectedNetwork,
-                    )
-                    is SubmitResult.Error -> {
-                        submitting = false
-                        dispatch(PluginEvent.ClientError(tokenized.message))
-                        fail(tokenized.message)
-                    }
-                }
+                block()
             } catch (e: Exception) {
                 submitting = false
                 fail(e)
             }
         }
+    }
+
+    /** Tokenize the form (the full card, or a saved card's CVV), then [collectAndCapture]. */
+    private suspend fun tokenizeAndCapture() {
+        val submitOptions = when (mode) {
+            // `selected_network` is the Payment API's scheme vocabulary, not SecureFields' Brand.
+            // `saveToken` forwards the checkout's registration decision (web's `client.submit({saveToken})`).
+            // `threeDSEnabled` chains Purse 3DS's versioning onto the tokenization (web's
+            // `client.submit({ threeDSEnabled })`); a CVV-only form ignores it, a saved card
+            // being versioned by `submitSavedCard` instead.
+            Mode.FRESH_CARD -> SubmitOptions(
+                selectedNetwork = selectedBrand?.toGatewayScheme(),
+                saveToken = cardHost.buildContext().register,
+                threeDSEnabled = purseThreeDS,
+            )
+            Mode.TOKEN_CVV, Mode.TOKEN_NO_CVV -> SubmitOptions(selectedNetwork = null, saveToken = false)
+        }
+        when (val tokenized = withContext(Dispatchers.IO) { sdk.submit(submitOptions) }) {
+            is SubmitResult.Success -> onTokenized(tokenized, submitOptions.selectedNetwork)
+            is SubmitResult.Error -> onSubmitError(tokenized)
+        }
+    }
+
+    /**
+     * The form is tokenized: on to `/validate`, with Purse 3DS's transaction on such a session — the
+     * one `submit` versioned for a fresh card, or the saved card's, versioned now.
+     */
+    private suspend fun onTokenized(tokenized: SubmitResult.Success, freshCardNetwork: String?) {
+        // The 3DS SDK started (a fresh card's submit chained it): the next failure counts from zero.
+        if (purseThreeDS && mode == Mode.FRESH_CARD) consecutiveInitFailures = 0
+        val threeDS = when {
+            !purseThreeDS -> null
+            mode == Mode.FRESH_CARD -> tokenized.sdk?.let { sdkBlock -> tokenized.threeDSServerTransID?.to(sdkBlock) }
+            else -> versionSavedCard() ?: return
+        }
+        collectAndCapture(
+            tokenized,
+            selectedNetwork = if (mode == Mode.FRESH_CARD) freshCardNetwork else payToken?.selectedNetwork,
+            threeDS = threeDS,
+        )
+    }
+
+    /**
+     * Secure Fields refused to submit. A Purse 3DS refusal of this card (not enrolled, a network
+     * blip) leaves the form usable: the shopper may retry, Secure Fields kept the fields. Only an
+     * integration that cannot run Purse 3DS at all retires the method, like any other client error
+     * ([retiresMethod]).
+     */
+    private fun onSubmitError(error: SubmitResult.Error) {
+        submitting = false
+        val threeDSError = error.threeDS
+        if (threeDSError == null || retiresMethod(threeDSError)) {
+            dispatch(PluginEvent.ClientError(error.message))
+        }
+        fail(threeDSError?.let { "${error.message} (${it.code})" } ?: error.message)
+    }
+
+    /** 3DS SDK initialisations that failed in a row on this form — see [PurseThreeDS.retiresMethod]. */
+    private var consecutiveInitFailures = 0
+
+    /** Whether [error] retires the card method, counting a failed 3DS SDK start towards the limit. */
+    private fun retiresMethod(error: ThreeDSError): Boolean {
+        consecutiveInitFailures = if (error is ThreeDSError.InitializationFailed) consecutiveInitFailures + 1 else 0
+        return PurseThreeDS.retiresMethod(error, consecutiveInitFailures)
     }
 
     /**
@@ -307,6 +392,7 @@ class CardCoordinator internal constructor(
      * a failure, Purse 3DS, a PSP or an answer with no step — follows the redirection as usual.
      */
     override suspend fun beforeRedirection(result: ValidationResult, host: PluginHost): Boolean {
+        if (purseThreeDS) return afterPurseThreeDSValidate(result)
         val step = External3DSRegistry.challengeAfter(
             result,
             host.buildContext(),
@@ -336,6 +422,141 @@ class CardCoordinator internal constructor(
     }
 
     /**
+     * Purse 3DS after `/validate` (13 §5a, web's `postValidate` on a Purse 3DS session): the answer's
+     * `authentication` is read before any redirection.
+     *
+     * - A `C` (`authentication.challenge_data`): Secure Fields' native challenge over the host
+     *   Activity — no redirection is opened — and its server-read result decides the outcome
+     *   ([PurseThreeDS.outcomeOf]). However the challenge ends, the session is spent: a challenge
+     *   that could not run ends as [PaymentOutcome.ReturnedFromRedirect], confirmed from the
+     *   merchant's backend, never as a failed attempt inviting a second `/validate`.
+     * - Anything else (`Y` / `A`, a refusal): the EMVCo transaction is released and the answer goes
+     *   on as usual — `global_status`, and `redirection` if the PSP sent one.
+     */
+    private suspend fun afterPurseThreeDSValidate(result: ValidationResult): Boolean {
+        val challengeData = PurseThreeDS.challengeData(result)
+        if (challengeData == null) {
+            sdk.releaseThreeDS()
+            return false
+        }
+        dispatch(PluginEvent.Redirect)
+        listener.onRequiresAction()
+        // Outlives this coordinator: if the Activity is recreated under the challenge, the
+        // composition — and this coroutine — goes, and nothing would ever end the attempt. The
+        // registry tells a coordinator built meanwhile whether this one is still alive to end it.
+        val sessionId = runCatching { cardHost.buildContext().session.id }.getOrNull()
+        val job = currentCoroutineContext()[Job]
+        markChallengePending(sessionId)
+        if (sessionId != null && job != null) liveChallenges.register(sessionId, job)
+        val outcome = try {
+            val activity = androidContext.findActivity() ?: error("no Activity to show the 3-D Secure challenge over")
+            val challenge = sdk.challenge(challengeData, activity)
+            Log.d(tag, "Purse 3DS challenge ended: ${challenge.result} (${challenge.challengeStatus})")
+            PurseThreeDS.outcomeOf(result, challenge)
+        } catch (e: CancellationException) {
+            // This coordinator's own scope gone: the marker hands the end to the next one.
+            currentCoroutineContext().ensureActive()
+            // Anything else cancelled under us (Secure Fields torn down): the challenge ended, the
+            // validation is spent, never a failed attempt.
+            challengeCutShort(e)
+        } catch (e: Exception) {
+            challengeCutShort(e)
+        } finally {
+            if (sessionId != null && job != null) liveChallenges.unregister(sessionId, job)
+        }
+        // This coordinator's composition went while the challenge ran — a challenge() deaf to the
+        // cancellation may still come back: stay silent, its listener belongs to a dead screen. The
+        // marker hands the end to the coordinator built next (concludeInterruptedChallenge).
+        if (!currentCoroutineContext().isActive) return true
+        markChallengePending(null)
+        submitting = false
+        listener.onOutcome(outcome)
+        return true
+    }
+
+    /** A Purse 3DS challenge that could not run or end on the device: the server settles the payment. */
+    private fun challengeCutShort(e: Exception): PaymentOutcome {
+        // Only the error's stable code: an SDK message is not ours to log.
+        Log.w(tag, "Purse 3DS challenge did not run: ${(e as? SecureFieldsException.ThreeDS)?.error?.code ?: e.javaClass.simpleName}")
+        sdk.releaseThreeDS()
+        return PaymentOutcome.ReturnedFromRedirect(null)
+    }
+
+    /**
+     * Records in the checkout (kept across a recreated Activity and its saved state) that a challenge
+     * is up on [sessionId]'s payment; `null` clears it. The session id keeps a marker a later
+     * `setSession` carried over from concluding a payment it never belonged to.
+     */
+    private fun markChallengePending(sessionId: String?) {
+        runCatching {
+            val collected = cardHost.buildContext().collected
+            cardHost.setCollected(
+                if (sessionId != null) {
+                    collected + (CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING to sessionId)
+                } else {
+                    collected - CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING
+                },
+            )
+        }
+    }
+
+    /**
+     * A coordinator built while an earlier one's Purse 3DS challenge was still up — the host
+     * Activity recreated under it. That challenge's result is lost with the earlier coordinator, and
+     * the session's validation is spent: the attempt ends as [PaymentOutcome.ReturnedFromRedirect],
+     * confirmed from the merchant's backend, and the submit guard stays up (a second `/validate`
+     * would be refused). Called once when the coordinator is first composed.
+     *
+     * While a coordinator of this process is still alive to end that challenge (a new host for the
+     * same item while the old composition lives on), it waits for it: that one ends the attempt, or
+     * dies without doing so and this one concludes ([LiveChallenges.interrupted]). A marker from
+     * another session (carried over by `setSession`) is dropped without an outcome.
+     */
+    internal suspend fun concludeInterruptedChallenge() {
+        val sessionId = runCatching { cardHost.buildContext().session.id }.getOrNull() ?: return
+        val decision = liveChallenges.interrupted(sessionId, currentCoroutineContext()[Job]) {
+            runCatching { cardHost.buildContext().collected[CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING] as? String }
+                .getOrNull()
+        }
+        when (decision) {
+            LiveChallenges.Interrupted.NONE -> Unit
+            LiveChallenges.Interrupted.STALE -> markChallengePending(null)
+            LiveChallenges.Interrupted.CONCLUDE -> {
+                markChallengePending(null)
+                submitting = true
+                listener.onOutcome(PaymentOutcome.ReturnedFromRedirect(null))
+            }
+        }
+    }
+
+    /**
+     * Purse 3DS for a saved card: Secure Fields' `submitSavedCard` versions it on the session (web's
+     * `withSavedCardThreeDS`), before anything reaches `/validate`. `null` when it failed — the
+     * attempt is then already reported: a card Purse 3DS will not authenticate retires the token
+     * ([PluginEvent.SavedCardNotEligible]) and leaves the card form to the shopper.
+     */
+    private suspend fun versionSavedCard(): Pair<String, ThreeDSSdkBlock>? {
+        val token = payToken ?: error("no saved card to version")
+        val card = ThreeDSSavedCard.Session(
+            walletTokenId = token.walletTokenId ?: error("saved card without its wallet id"),
+            clientSessionId = cardHost.buildContext().session.id,
+        )
+        return try {
+            val versioned = withContext(Dispatchers.IO) { sdk.submitSavedCard(card, networkToken = token.networkToken) }
+            consecutiveInitFailures = 0
+            versioned.threeDSServerTransID to versioned.sdk
+        } catch (e: SecureFieldsException.ThreeDS) {
+            submitting = false
+            when {
+                e.error == ThreeDSError.CardNotEligible -> dispatch(PluginEvent.SavedCardNotEligible)
+                retiresMethod(e.error) -> dispatch(PluginEvent.ClientError(e.message))
+            }
+            fail(e)
+            null
+        }
+    }
+
+    /**
      * Back from the PSP's 3-D Secure step, however it ended: on to the redirection, where the server
      * settles the payment. A step that returned nothing (its Activity lost) still continues, to the
      * URL this coordinator kept — or, recreated meanwhile, ends as a redirect cut short.
@@ -357,7 +578,11 @@ class CardCoordinator internal constructor(
      * every [Mode]: a 3-D Secure challenge renders in [RedirectionCheckoutContract]'s WebView, the
      * same surface the redirection template describes.
      */
-    private fun collectAndCapture(tokenized: SubmitResult.Success?, selectedNetwork: String?) {
+    private fun collectAndCapture(
+        tokenized: SubmitResult.Success?,
+        selectedNetwork: String?,
+        threeDS: Pair<String, ThreeDSSdkBlock>? = null,
+    ) {
         val browser = RedirectionMapper.browserData(androidContext, cardHost.buildContext().options.locale)
         cardHost.setCollected(
             buildMap {
@@ -368,10 +593,29 @@ class CardCoordinator internal constructor(
                     put(CardPlugin.COLLECTED_BIN, tokenized.card?.bin)
                     put(CardPlugin.COLLECTED_NETWORK, selectedNetwork)
                 }
+                threeDS?.let { (transId, block) ->
+                    put(CardPlugin.COLLECTED_THREEDS_TRANS_ID, transId)
+                    put(CardPlugin.COLLECTED_THREEDS_SDK, block.toJson())
+                }
             },
         )
         capture(cardHost)
     }
+
+    private companion object {
+        /** The Purse 3DS challenges card coordinators of this process are awaiting. */
+        val liveChallenges = LiveChallenges()
+    }
+}
+
+/** The Activity this composition runs in, for Secure Fields' native 3-D Secure challenge. */
+private fun Context.findActivity(): Activity? {
+    var current: Context = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
 }
 
 /** SecureFields' `Brand` → the gateway scheme the Payment API expects in `payment_data.card.selected_network`. */

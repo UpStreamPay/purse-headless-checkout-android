@@ -91,6 +91,7 @@ class PurseErrorCodeCoverageTest {
             DisabledState.PluginIncompatible,
             DisabledState.TokenInitFailed,
             DisabledState.PartnerUiFatalError("x"),
+            DisabledState.SavedCardNotEligible,
             DisabledState.PartnerUiRecoverableError("x"),
             DisabledState.FatalErrorBeforeRender("x"),
             DisabledState.Submitting,
