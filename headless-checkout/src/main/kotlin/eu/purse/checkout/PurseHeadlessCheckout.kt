@@ -1348,6 +1348,8 @@ class PurseHeadlessCheckout private constructor(
                     DisabledState.PartnerUiFatalError(event.message)
                 },
             )
+            // The token alone: [item] is the saved card, its method's card form stays usable.
+            PluginEvent.SavedCardNotEligible -> deactivate(item, DisabledState.SavedCardNotEligible)
             PluginEvent.EndOfSession -> _sessionState.value = SessionState.TERMINATED
             // Informational — merchants observe these on [pluginEvents].
             PluginEvent.Redirect, PluginEvent.Cancelled -> Unit
@@ -1357,6 +1359,8 @@ class PurseHeadlessCheckout private constructor(
         val level = when (event) {
             is PluginEvent.InitFailed, is PluginEvent.ClientError -> EventLevel.ERROR
             is PluginEvent.PartnerError -> if (event.recoverable) EventLevel.WARNING else EventLevel.ERROR
+            // An issuer-side answer about one card, not an SDK or partner failure.
+            PluginEvent.SavedCardNotEligible -> EventLevel.WARNING
             else -> EventLevel.INFO
         }
         val reason = when (event) {

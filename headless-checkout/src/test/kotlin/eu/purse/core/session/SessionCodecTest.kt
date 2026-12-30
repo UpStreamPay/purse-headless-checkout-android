@@ -47,6 +47,30 @@ class SessionCodecTest {
     }
 
     @Test
+    fun `decode keeps an APP session's app_sdk_configuration as the base64 Secure Fields reads`() {
+        fun decodeWith(configuration: String?): AppSdkConfiguration? {
+            val root = JSONObject(String(Base64.getDecoder().decode(TestSessions.widgetData())))
+            configuration?.let { root.put("app_sdk_configuration", JSONObject(it)) }
+            return SessionCodec.decode(Base64.getEncoder().encodeToString(root.toString().toByteArray()))
+                .paymentSession.appSdkConfiguration
+        }
+
+        val decoded = decodeWith("""{"three_ds":{"vendor":"NETCETERA","sdk_api_key":"key-123"}}""")!!
+        val document = JSONObject(String(Base64.getDecoder().decode(decoded.encoded)))
+        assertEquals("key-123", document.getJSONObject("three_ds").getString("sdk_api_key"))
+        assertEquals("NETCETERA", document.getJSONObject("three_ds").getString("vendor"))
+        assertFalse("the key never shows in toString", decoded.toString().contains("key-123"))
+        assertFalse(
+            "nor in the session's",
+            SessionCodec.decode(TestSessions.widgetData()).paymentSession.copy(appSdkConfiguration = decoded)
+                .toString().contains("key-123"),
+        )
+        // A browser session, or an APP one without Purse 3DS, carries none.
+        assertNull(decodeWith(null))
+        assertNull(decodeWith("{}"))
+    }
+
+    @Test
     fun `decode parses the session-level vault tenant id`() {
         val params = SessionCodec.decode(TestSessions.widgetData())
 

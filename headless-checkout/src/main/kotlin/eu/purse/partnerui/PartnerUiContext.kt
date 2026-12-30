@@ -118,6 +118,18 @@ data class PayToken(
      * with `false` — web's `hasUI()` returns `false` for those tokens before any CVV gate is asked.
      */
     val requiresCvv: Boolean = false,
+    /**
+     * The oneWallet token `id` (a UUID), never its [value]. Purse 3DS keys a saved card on it: the
+     * card plugin versions it through Secure Fields' `submitSavedCard` and pays with it as
+     * `payment_data.token` on a session where Purse runs 3-D Secure (web's `withSavedCardThreeDS`).
+     */
+    val walletTokenId: String? = null,
+    /**
+     * Whether Purse 3DS should version this saved card on its network token — web's
+     * `payTokenWithNetworkToken`: the method's `settings.network_token` and the token's
+     * `network_token.available`.
+     */
+    val networkToken: Boolean = false,
 ) {
     /**
      * Patch [paymentData] with this token the way web's `patchItemPayloadWithToken` does: the

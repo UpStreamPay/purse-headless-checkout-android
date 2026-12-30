@@ -80,6 +80,11 @@ class CardPluginExternal3DSTest {
             put(CardPlugin.COLLECTED_BIN, "49701090")
             put(CardPlugin.COLLECTED_BROWSER, JSONObject().put("user_agent", "ua"))
             if (runner != null) put(CardPlugin.COLLECTED_THREEDS_RUNNER, runner)
+            // What CardCoordinator collects on a Purse 3DS session: Secure Fields' versioned transaction.
+            if (vendor == "NETCETERA") {
+                put(CardPlugin.COLLECTED_THREEDS_TRANS_ID, "3ds-tx")
+                put(CardPlugin.COLLECTED_THREEDS_SDK, JSONObject().put("app_id", "app-1"))
+            }
         },
         token = token,
     )
@@ -220,6 +225,7 @@ class CardPluginExternal3DSTest {
 
             assertTrue(api.requests.isEmpty())
             assertEquals("vft-1", item.getJSONObject("payment_data").getString("vault_vendor_token_id"))
+            assertEquals("3ds-tx", item.getJSONObject("payment_data").getString("three_ds_server_trans_id"))
             assertFalse(item.getJSONObject("partner_data").has("session"))
         }
     }

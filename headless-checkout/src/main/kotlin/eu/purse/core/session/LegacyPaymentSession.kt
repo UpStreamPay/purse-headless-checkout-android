@@ -1,6 +1,6 @@
 // Web: packages/model `LegacyPaymentSession`
 // Same: same fields.
-// Differs: typed `Partner` / `Method` keys.
+// Differs: typed `Partner` / `Method` keys; `app_sdk_configuration` (native only) kept opaque.
 package eu.purse.core.session
 
 import eu.purse.core.payment.IntegratedToken
@@ -10,6 +10,8 @@ import eu.purse.core.payment.Partner
 import eu.purse.core.vault.SessionVault
 import java.math.BigDecimal
 import java.time.Instant
+import java.util.Base64
+import org.json.JSONObject
 
 /**
  * The `payment_session` object decoded from `widget.data` — see
@@ -31,7 +33,36 @@ data class LegacyPaymentSession(
      * [SessionCodec] as web's `session-utils` does. `null` when the session has none.
      */
     val threeDsSettings: ThreeDsSettings? = null,
+    /**
+     * `widget.data`'s `app_sdk_configuration` — the launch configuration of Purse's native SDKs,
+     * present only on a client session created with `device_channel: APP` that has Purse 3DS
+     * (ORC-2965). `null` otherwise. Carries the 3DS Mobile SDK's API key: see [AppSdkConfiguration].
+     */
+    val appSdkConfiguration: AppSdkConfiguration? = null,
 )
+
+/**
+ * The app SDK configuration, kept opaque: [encoded] is the base64 of the JSON document, the shape
+ * `GET /v2/entities/{entityId}/app-sdk-configuration` serves and Secure Fields'
+ * `appSdkConfiguration` reads (`{"three_ds": {"vendor": "NETCETERA", "sdk_api_key": "…"}}`).
+ * `widget.data` carries the same document as a plain object; [SessionCodec] encodes it.
+ *
+ * It holds a secret (the 3DS Mobile SDK's API key): [toString] never shows it, and nothing here
+ * logs it.
+ */
+class AppSdkConfiguration(val encoded: String) {
+    override fun equals(other: Any?): Boolean = other is AppSdkConfiguration && other.encoded == encoded
+    override fun hashCode(): Int = encoded.hashCode()
+    override fun toString(): String = "AppSdkConfiguration(<redacted>)"
+
+    companion object {
+        /** From `widget.data`'s plain `app_sdk_configuration` object; `null` when it is empty. */
+        internal fun fromWidgetData(json: JSONObject): AppSdkConfiguration? =
+            json.takeIf { it.length() > 0 }?.let {
+                AppSdkConfiguration(Base64.getEncoder().encodeToString(it.toString().toByteArray(Charsets.UTF_8)))
+            }
+    }
+}
 
 /**
  * Who runs 3-D Secure for the session's cards: Purse itself ([isPurseHosted], e.g. `NETCETERA`) or
