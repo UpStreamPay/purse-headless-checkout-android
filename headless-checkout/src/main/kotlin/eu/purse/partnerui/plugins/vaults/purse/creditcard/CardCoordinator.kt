@@ -34,6 +34,7 @@ import eu.purse.partnerui.ThemeValues
 import eu.purse.partnerui.plugins.generics.redirection.RedirectionMapper
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.AfterValidate
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.External3DSRegistry
+import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.LiveChallenges
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.PurseThreeDS
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSChallenge
 import eu.purse.partnerui.plugins.vaults.purse.creditcard.threeds.ThreeDSChallengeContract
@@ -62,8 +63,10 @@ import eu.purse.securefields.threeds.ThreeDSSdkBlock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -344,6 +347,8 @@ class CardCoordinator internal constructor(
      * one `submit` versioned for a fresh card, or the saved card's, versioned now.
      */
     private suspend fun onTokenized(tokenized: SubmitResult.Success, freshCardNetwork: String?) {
+        // The 3DS SDK started (a fresh card's submit chained it): the next failure counts from zero.
+        if (purseThreeDS && mode == Mode.FRESH_CARD) consecutiveInitFailures = 0
         val threeDS = when {
             !purseThreeDS -> null
             mode == Mode.FRESH_CARD -> tokenized.sdk?.let { sdkBlock -> tokenized.threeDSServerTransID?.to(sdkBlock) }
@@ -359,15 +364,25 @@ class CardCoordinator internal constructor(
     /**
      * Secure Fields refused to submit. A Purse 3DS refusal of this card (not enrolled, a network
      * blip) leaves the form usable: the shopper may retry, Secure Fields kept the fields. Only an
-     * integration that cannot run Purse 3DS at all retires the method, like any other client error.
+     * integration that cannot run Purse 3DS at all retires the method, like any other client error
+     * ([retiresMethod]).
      */
     private fun onSubmitError(error: SubmitResult.Error) {
         submitting = false
         val threeDSError = error.threeDS
-        if (threeDSError == null || PurseThreeDS.isIntegrationError(threeDSError)) {
+        if (threeDSError == null || retiresMethod(threeDSError)) {
             dispatch(PluginEvent.ClientError(error.message))
         }
         fail(threeDSError?.let { "${error.message} (${it.code})" } ?: error.message)
+    }
+
+    /** 3DS SDK initialisations that failed in a row on this form — see [PurseThreeDS.retiresMethod]. */
+    private var consecutiveInitFailures = 0
+
+    /** Whether [error] retires the card method, counting a failed 3DS SDK start towards the limit. */
+    private fun retiresMethod(error: ThreeDSError): Boolean {
+        consecutiveInitFailures = if (error is ThreeDSError.InitializationFailed) consecutiveInitFailures + 1 else 0
+        return PurseThreeDS.retiresMethod(error, consecutiveInitFailures)
     }
 
     /**
@@ -428,10 +443,11 @@ class CardCoordinator internal constructor(
         listener.onRequiresAction()
         // Outlives this coordinator: if the Activity is recreated under the challenge, the
         // composition — and this coroutine — goes, and nothing would ever end the attempt. The
-        // in-memory set tells a coordinator built meanwhile that this one is still alive to end it.
+        // registry tells a coordinator built meanwhile whether this one is still alive to end it.
         val sessionId = runCatching { cardHost.buildContext().session.id }.getOrNull()
+        val job = currentCoroutineContext()[Job]
         markChallengePending(sessionId)
-        sessionId?.let(liveChallenges::add)
+        if (sessionId != null && job != null) liveChallenges.register(sessionId, job)
         val outcome = try {
             val activity = androidContext.findActivity() ?: error("no Activity to show the 3-D Secure challenge over")
             val challenge = sdk.challenge(challengeData, activity)
@@ -446,8 +462,12 @@ class CardCoordinator internal constructor(
         } catch (e: Exception) {
             challengeCutShort(e)
         } finally {
-            sessionId?.let(liveChallenges::remove)
+            if (sessionId != null && job != null) liveChallenges.unregister(sessionId, job)
         }
+        // This coordinator's composition went while the challenge ran — a challenge() deaf to the
+        // cancellation may still come back: stay silent, its listener belongs to a dead screen. The
+        // marker hands the end to the coordinator built next (concludeInterruptedChallenge).
+        if (!currentCoroutineContext().isActive) return true
         markChallengePending(null)
         submitting = false
         listener.onOutcome(outcome)
@@ -487,18 +507,26 @@ class CardCoordinator internal constructor(
      * confirmed from the merchant's backend, and the submit guard stays up (a second `/validate`
      * would be refused). Called once when the coordinator is first composed.
      *
-     * Not when a coordinator of this process still awaits that challenge (a new host for the same
-     * item while the old composition lives on): that one ends the attempt itself. A marker from
+     * While a coordinator of this process is still alive to end that challenge (a new host for the
+     * same item while the old composition lives on), it waits for it: that one ends the attempt, or
+     * dies without doing so and this one concludes ([LiveChallenges.interrupted]). A marker from
      * another session (carried over by `setSession`) is dropped without an outcome.
      */
-    internal fun concludeInterruptedChallenge() {
-        val context = runCatching { cardHost.buildContext() }.getOrNull() ?: return
-        val marker = context.collected[CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING] as? String ?: return
-        if (marker in liveChallenges) return
-        markChallengePending(null)
-        if (marker != context.session.id) return
-        submitting = true
-        listener.onOutcome(PaymentOutcome.ReturnedFromRedirect(null))
+    internal suspend fun concludeInterruptedChallenge() {
+        val sessionId = runCatching { cardHost.buildContext().session.id }.getOrNull() ?: return
+        val decision = liveChallenges.interrupted(sessionId, currentCoroutineContext()[Job]) {
+            runCatching { cardHost.buildContext().collected[CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING] as? String }
+                .getOrNull()
+        }
+        when (decision) {
+            LiveChallenges.Interrupted.NONE -> Unit
+            LiveChallenges.Interrupted.STALE -> markChallengePending(null)
+            LiveChallenges.Interrupted.CONCLUDE -> {
+                markChallengePending(null)
+                submitting = true
+                listener.onOutcome(PaymentOutcome.ReturnedFromRedirect(null))
+            }
+        }
     }
 
     /**
@@ -515,12 +543,13 @@ class CardCoordinator internal constructor(
         )
         return try {
             val versioned = withContext(Dispatchers.IO) { sdk.submitSavedCard(card, networkToken = token.networkToken) }
+            consecutiveInitFailures = 0
             versioned.threeDSServerTransID to versioned.sdk
         } catch (e: SecureFieldsException.ThreeDS) {
             submitting = false
             when {
                 e.error == ThreeDSError.CardNotEligible -> dispatch(PluginEvent.SavedCardNotEligible)
-                PurseThreeDS.isIntegrationError(e.error) -> dispatch(PluginEvent.ClientError(e.message))
+                retiresMethod(e.error) -> dispatch(PluginEvent.ClientError(e.message))
             }
             fail(e)
             null
@@ -574,11 +603,8 @@ class CardCoordinator internal constructor(
     }
 
     private companion object {
-        /**
-         * Sessions whose Purse 3DS challenge a coordinator of this process is still awaiting. Main
-         * thread only (the coordinator's scope and its `LaunchedEffect`).
-         */
-        val liveChallenges = mutableSetOf<String>()
+        /** The Purse 3DS challenges card coordinators of this process are awaiting. */
+        val liveChallenges = LiveChallenges()
     }
 }
 

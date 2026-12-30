@@ -78,6 +78,19 @@ internal object PurseThreeDS {
             error is ThreeDSError.NotConfigured
 
     /**
+     * Whether [error] retires the card method for the session: an [isIntegrationError], or the 3DS
+     * SDK failing to start [INIT_FAILURES_BEFORE_RETIRING] times in a row. One failed start may be a
+     * timeout offline, which a retry fixes; a bad or expired SDK key fails every time, and the form
+     * must not offer an endless retry. [consecutiveInitFailures] includes this one.
+     */
+    fun retiresMethod(error: ThreeDSError, consecutiveInitFailures: Int): Boolean =
+        isIntegrationError(error) ||
+            (error is ThreeDSError.InitializationFailed && consecutiveInitFailures >= INIT_FAILURES_BEFORE_RETIRING)
+
+    /** Failed 3DS SDK starts in a row after which the card method is retired. */
+    const val INIT_FAILURES_BEFORE_RETIRING = 2
+
+    /**
      * Whether a Purse 3DS item carries what `/validate` needs — the transaction Secure Fields
      * versioned, collected by the card coordinator's `submit()`.
      */

@@ -106,4 +106,14 @@ class PurseThreeDSTest {
         )
         assertFalse(PurseThreeDS.isIntegrationError(ThreeDSError.VersioningFailed(502, "urn:eu.purse:threeds:partner-error")))
     }
+
+    @Test
+    fun `a failed 3DS SDK start is retried once, the second in a row retires the method`() {
+        val initFailed = ThreeDSError.InitializationFailed("initialize timed out")
+
+        assertFalse("may be a timeout offline", PurseThreeDS.retiresMethod(initFailed, consecutiveInitFailures = 1))
+        assertTrue("a bad or expired key fails every time", PurseThreeDS.retiresMethod(initFailed, consecutiveInitFailures = 2))
+        assertTrue(PurseThreeDS.retiresMethod(ThreeDSError.NotConfigured, consecutiveInitFailures = 0))
+        assertFalse(PurseThreeDS.retiresMethod(ThreeDSError.NetworkError, consecutiveInitFailures = 5))
+    }
 }
