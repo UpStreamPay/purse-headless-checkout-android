@@ -76,6 +76,9 @@ dependencies {
     implementation(project(":partner-googlepay"))
     implementation(project(":partner-klarna"))
     implementation(project(":partner-paypal"))
+    // Purse 3DS (Netcetera) for the card form on a NETCETERA session. Optional for a merchant: without it
+    // Secure Fields fails a Purse 3DS submit with THREEDS_PROVIDER_UNAVAILABLE.
+    implementation(libs.securefields.android.threeds)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.core.ktx)
     // Material Components is still needed for the XML app theme (Theme.Material3.DayNight) the
