@@ -10,6 +10,7 @@ Activities, R8 rules) ships inside the artifacts.
 | Google Pay | `eu.purse:headless-checkout-googlepay` | none |
 | PayPal | `eu.purse:headless-checkout-paypal` | none |
 | Klarna | `eu.purse:headless-checkout-klarna` | Klarna's Maven repository and a deep link on your checkout Activity |
+| Purse 3DS (cards) | `eu.purse:securefields-android-3ds` | Netcetera's repository, and client sessions created with `device_channel: APP` |
 
 Pin the same version as the SDK: the artifacts release together.
 
@@ -70,6 +71,46 @@ instance is created:
 
 `rememberPaymentElement` passes `"{packageName}.klarna://return"` to Klarna by default, which matches
 this filter; its `klarnaReturnUrl` parameter overrides it. Details: [plugins/klarna.md](../plugins/klarna.md).
+
+## Purse 3DS
+
+When Purse authenticates your cards itself (Purse 3DS enabled on the entity: the session's
+`three_ds_settings.vendor` is `NETCETERA`), the card form runs the Netcetera 3DS Mobile SDK through
+Secure Fields. Without the two steps below, a card payment on such a session fails at submit.
+
+1. **Create the client session with `"device_channel": "APP"`** (at the root of
+   `POST /v2/client-sessions`). Its `widget.data` then carries `app_sdk_configuration`, the 3DS SDK's
+   API key, which the SDK hands to Secure Fields. Pass `widget.data` to the app as usual; do not
+   store or log it, since it now holds that key. `APP` is refused with `integration_mode: HOSTED_PAGE`
+   or `challenge_rendering: REDIRECT`.
+2. **Add the 3DS artifact** next to the SDK, at the Secure Fields version the SDK depends on, and
+   declare Netcetera's repository: they publish the AAR themselves, not at the coordinates its POM
+   declares.
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        exclusiveContent {
+            forRepository {
+                ivy("https://nexus.extranet.netcetera.biz/nexus/repository/public-repository-maven/com/netcetera/nca-341-2/3ds-sdk/android") {
+                    patternLayout { artifact("[module]/[revision]/[module]-[revision].[ext]") }
+                    metadataSources { artifact() }
+                }
+            }
+            filter { includeModule("com.netcetera.threeds", "3ds-sdk") }
+        }
+    }
+}
+
+// app/build.gradle.kts
+dependencies {
+    implementation("eu.purse:securefields-android-3ds:<securefields version>")
+}
+```
+
+The challenge screens are Netcetera's (AppCompat views); the artifact brings what they need and its R8
+rules. Behaviour, outcomes and errors: [card plugin, specificity 13](../plugins/card-purse-vault.md#purse-3ds).
 
 ## A method the session offers but you did not add
 

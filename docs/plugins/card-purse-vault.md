@@ -13,7 +13,7 @@ fields themselves.
 | Family | **vault** — `PluginRegistry.registerVault(VaultVendor.PURSE)`, keyed by vault vendor, not `(partner, method)`, and resolved **first** (before generic/partner) |
 | Native SDK | `eu.purse.securefields` (`SecureFieldsAndroid`, `VaultField`) wrapped by the SDK's `PurseCardForm` |
 | UI surface | Compose — `rememberCardCoordinator(host, listener)` + `PurseCardForm`, or simply `rememberPaymentElement` |
-| Native step vs `/validate` | tokenize **before**, then `/validate` — no `/init` (Cybersource aside); the PSP's own 3-D Secure step around it when Purse 3DS is off ([specificity 12](#psp-3ds)) |
+| Native step vs `/validate` | tokenize **before**, then `/validate` — no `/init` (Cybersource aside); Purse 3DS's versioning before and native challenge after ([specificity 13](#purse-3ds)), or the PSP's own 3-D Secure step around it when Purse 3DS is off ([specificity 12](#psp-3ds)) |
 | Gates `isPaymentFulfilled`? | **Yes** — the only plugin that does |
 | Saved cards | **Yes** — `host(token)`: a CVV-only form when `token.requiresCvv` (`Mode.TOKEN_CVV`), no form behind the no-CVV gates (`Mode.TOKEN_NO_CVV`) |
 | Artifact | `eu.purse:headless-checkout-android` (always present) |
@@ -31,7 +31,8 @@ the session marks it Purse-vaulted — `CardPlugin(partner)` carries whichever p
 | per-method `configurations.vault.supported_brands` | `PartnerUiContext.configuration?.vault?.supportedBrands` (`List<CardBrand>`) | which schemes SecureFields accepts; empty falls back to `[VISA, MASTERCARD, CB]` |
 | per-method `configurations.vault.vendor` | plugin resolution | must be `purse` for this plugin to be chosen |
 | session `redirection` | `PluginHost.redirectionReturnUrl` | the 3-D Secure WebView's "known terminal page" hint |
-| `widget.data`'s `three_ds_settings.vendor` | `LegacyPaymentSession.threeDsSettings` | `NETCETERA` (Purse 3DS) turns the PSP's own 3-D Secure step off; `PARTNER` or none leaves it on |
+| `widget.data`'s `three_ds_settings.vendor` | `LegacyPaymentSession.threeDsSettings` | `NETCETERA`: Purse 3DS ([specificity 13](#purse-3ds)), and the PSP's own 3-D Secure step off; `PARTNER` or none: the PSP's step, `partner_data.browser` |
+| `widget.data`'s `app_sdk_configuration` (a session created with `device_channel: APP`) | `LegacyPaymentSession.appSdkConfiguration`, re-encoded to base64 | Secure Fields' `appSdkConfiguration`: the 3DS Mobile SDK's API key |
 
 Note the two `vault` blocks are **different**: the session-level one carries the tenant, the
 per-method one the brands.
@@ -226,6 +227,49 @@ sequenceDiagram
     - **Not ported**: web's `delegate3DSChallenge` popup and Lyra's delegated expert loop — an app has
       no popup. The merchant's `onRedirection` hook still gets the redirection that follows the step.
 
+13. <a id="purse-3ds"></a>**Purse 3DS, native (Netcetera, SDK-12707).** On a session whose
+    `three_ds_settings.vendor` is `NETCETERA`, Purse authenticates the card itself, in the app channel
+    (`deviceChannel 01`): orchestration-api `doc/3DS/13-3DS-app-sdk-integration.md` §5a, the twin of
+    web's purse vault bridge with `threeDS`. Secure Fields does the 3DS work; the card plugin carries
+    its ids and reads the answer.
+
+    - **Prerequisites**: the client session is created with `device_channel: APP` (its `widget.data`
+      then carries `app_sdk_configuration`, ORC-2965) and the app links
+      `eu.purse:securefields-android-3ds` ([partner setup](../integration/partner-setup.md#purse-3ds)).
+      The coordinator lends Secure Fields that configuration and the session's gateway `api_key`
+      (its `challenge-result` call needs it) on such a session only.
+    - **Before `/validate`**: a fresh card is submitted with `SubmitOptions(threeDSEnabled = true)`
+      (tokenize, versioning, EMVCo transaction); a saved card, after its CVV-only tokenization if
+      any, goes through `submitSavedCard(ThreeDSSavedCard.Session(token id, session id))`, on its
+      network token when it pays without a CVV for that reason.
+    - **`/validate`**: `payment_data.three_ds_server_trans_id` and `partner_data.sdk` (Secure Fields'
+      `ThreeDSSdkBlock`), **no `partner_data.browser`** — Orchestration refuses `browser` on an app
+      transaction (400). A saved card pays with its oneWallet **id** as `payment_data.token`, not its
+      value. No `/3ds/init`, no PSP step: Purse's replaces it.
+    - **The answer** is read on `authentication` before any redirection
+      (`CardCoordinator.beforeRedirection`):
+
+      | Verdict | Answer | Card plugin |
+      |---|---|---|
+      | `C` | `authentication.challenge_data`, no results | Secure Fields' `challenge()` over the host Activity (Netcetera draws the screens, 5 min); no redirection |
+      | `Y` / `A` | `authentication.status SUCCESS`, OnePay results | releases the EMVCo transaction, then as usual: `Completed`, or the PSP's `redirection` |
+      | `N` / `U` / `R` / … | `global_status FAILED`, no results | releases the transaction, `Completed` with the refusal (SDK-12920); the session is spent, no second `/validate` |
+
+    - **After a challenge**, the outcome is what `POST /v2/3ds/challenge-result` read back on the
+      server (`PurseThreeDS.outcomeOf`), never the device's callback: `SETTLED` + `AUTHORIZED` →
+      `Completed(SUCCESS)`; `SETTLED` with a refused authentication or authorization →
+      `Completed` with the refusal; `PENDING`, `REJECTED`, an authorization still in flight, or a
+      challenge that could not run → `ReturnedFromRedirect(null)`, confirmed from your backend.
+      Nothing on the device polls.
+    - **A saved card Purse 3DS will not authenticate** ("not eligible", before `/validate`): the token
+      takes `SAVED_CARD_NOT_ELIGIBLE` (`PluginEvent.SavedCardNotEligible`) and leaves the split; its
+      method's card form stays usable — offer it. The attempt ends `Failed`, the session unspent.
+    - **Errors before `/validate`**: a card the issuer does not enrol or a network failure fails the
+      attempt and keeps the form (Secure Fields kept the fields), the shopper may retry. No 3DS artifact
+      (`THREEDS_PROVIDER_UNAVAILABLE`) or no app SDK configuration (`THREEDS_CONFIGURATION_MISSING`)
+      means this build or this session cannot pay by card: the method is retired
+      (`PARTNER_UI_FATAL_ERROR`).
+
 ## Host integration
 
 ```kotlin
@@ -272,8 +316,8 @@ either way.
 |---|---|
 | `onReady(ready)` | Form validity changed (mirrors `formValid`; also re-fired if `submit()` is refused) |
 | `onOutcome(PaymentOutcome.Completed)` | Terminal, no redirect pending — `status` is the API's verdict (`SUCCESS`, or a refusal) |
-| `onOutcome(PaymentOutcome.ReturnedFromRedirect)` | The shopper came back from a redirect — not an outcome, confirm from your backend ([recipe 9](../integration/recipes.md#9-confirm-after-a-redirect-ask-your-backend)). Always the end of an attempt that went through the PSP's own 3-D Secure step after `/validate`, the redirection closed or not |
-| `onRequiresAction()` | A 3-D Secure step is being launched (informational) |
+| `onOutcome(PaymentOutcome.ReturnedFromRedirect)` | The shopper came back from a redirect — not an outcome, confirm from your backend ([recipe 9](../integration/recipes.md#9-confirm-after-a-redirect-ask-your-backend)). Always the end of an attempt that went through the PSP's own 3-D Secure step after `/validate`, the redirection closed or not; and of a Purse 3DS challenge the server has no verdict for yet (`PENDING`, `REJECTED`) |
+| `onRequiresAction()` | A 3-D Secure step is being launched — a redirect, the PSP's step, or Purse 3DS's native challenge (informational) |
 | `onPaymentId(id)` | Informational `payment_id` off the confirmation-page JWT |
 | `onOutcome(PaymentOutcome.Canceled)` | The 3-D Secure WebView was dismissed (not after the PSP's own step: see `ReturnedFromRedirect`) | |
 | `onOutcome(PaymentOutcome.Failed)` | Tokenization (`SubmitResult.Error`), `/validate`, or redirect launch failed |; `error` is the typed `PurseException` (`PartnerUiException` for the partner's own failures) |
@@ -291,6 +335,11 @@ either way.
 | `selected_network` missing from `/validate` | No brand detected/selected (`Brand.UNKNOWN` maps to `null`) — valid, the backend resolves it |
 | `Failed` with `Payment API POST /3ds/init failed` | The PSP refused the 3-D Secure initialisation; nothing was validated, the shopper may retry |
 | `adb logcat -s PurseThreeDS` | The PSP 3-D Secure step: how each hidden collection and challenge ended |
+| `Failed` … `(THREEDS_PROVIDER_UNAVAILABLE)` | Purse 3DS session, `eu.purse:securefields-android-3ds` missing from the app |
+| `Failed` … `(THREEDS_CONFIGURATION_MISSING)` | Purse 3DS session created without `device_channel: APP` (no `app_sdk_configuration` in `widget.data`) |
+| `Failed` … `(THREEDS_CARD_NOT_ELIGIBLE)`, token `SAVED_CARD_NOT_ELIGIBLE` | Purse 3DS will not authenticate this saved card: offer the card form |
+| `ValidateFailed: … Purse 3DS transaction missing` | `submitPayment()` called on a Purse 3DS session without the card coordinator's `submit()` |
+| `adb logcat -s CardCoordinator` | Purse 3DS: how the native challenge ended (`SETTLED` / `PENDING` / `REJECTED`, the device-side status) |
 
 ## Files
 
@@ -298,6 +347,7 @@ either way.
 |---|---|
 | `CardPlugin.kt` | `validateUi`, `preValidation` (the `/validate` item) |
 | `CardMapper.kt` | `/validate` `payment_data` (fresh card and saved token) |
+| `threeds/PurseThreeDS.kt` | Purse 3DS rules: the gate, the `C` blob, a challenge's outcome |
 | `CardCoordinator.kt` | `rememberCardCoordinator`, SecureFields listeners, fulfillment reporting, tokenize, brand mapping (the shared submit/redirect flow lives in `PaymentCoordinator`) |
 | `CardForm.kt` | `PurseCardForm` — labels, help texts and errors around the secure fields |
 | `CardField.kt` | `CardField` (+ `purse_card_*` test tags), `CardFieldState`, the per-field state reducer and error rule behind `fieldStates` / `errorMessage` |
