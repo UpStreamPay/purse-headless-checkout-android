@@ -65,13 +65,25 @@ internal object PurseThreeDS {
     }
 
     /**
-     * Whether a Secure Fields 3DS error says the integration cannot run Purse 3DS at all (no 3DS
-     * artifact, no app SDK configuration in the session) — a card form that will never pay on this
-     * session, unlike a card the issuer does not enrol or a network blip, which the shopper may
-     * retry with the same form.
+     * Whether a Secure Fields 3DS error says Purse 3DS cannot run at all for this checkout — no 3DS
+     * artifact, no app SDK configuration or gateway key, the 3DS SDK failing to start even on its
+     * retry, the entity's 3DS configuration incomplete on Purse's side ("do not retry"): a card form
+     * that will never pay on this session. A card the issuer does not enrol, or a network blip, is
+     * not: the shopper may retry with the same form.
      */
     fun isIntegrationError(error: ThreeDSError): Boolean =
-        error is ThreeDSError.ProviderUnavailable || error is ThreeDSError.ConfigurationMissing
+        error is ThreeDSError.ProviderUnavailable ||
+            error is ThreeDSError.ConfigurationMissing ||
+            error is ThreeDSError.ApiKeyMissing ||
+            error is ThreeDSError.InitializationFailed ||
+            error is ThreeDSError.NotConfigured
+
+    /**
+     * Whether a Purse 3DS item carries what `/validate` needs — the transaction Secure Fields
+     * versioned, collected by the card coordinator's `submit()`.
+     */
+    fun hasTransaction(collected: Map<String, Any?>, transIdKey: String, sdkKey: String): Boolean =
+        collected[transIdKey] is String && collected[sdkKey] is JSONObject
 
     private const val AUTHORIZED = "AUTHORIZED"
     private const val ERROR = "ERROR"

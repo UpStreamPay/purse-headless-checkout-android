@@ -96,6 +96,9 @@ class PurseThreeDSTest {
     fun `only an integration that cannot run Purse 3DS retires the card form`() {
         assertTrue(PurseThreeDS.isIntegrationError(ThreeDSError.ProviderUnavailable))
         assertTrue(PurseThreeDS.isIntegrationError(ThreeDSError.ConfigurationMissing))
+        assertTrue(PurseThreeDS.isIntegrationError(ThreeDSError.ApiKeyMissing))
+        assertTrue(PurseThreeDS.isIntegrationError(ThreeDSError.InitializationFailed("x")))
+        assertTrue("Purse's side, do not retry", PurseThreeDS.isIntegrationError(ThreeDSError.NotConfigured))
         assertFalse(PurseThreeDS.isIntegrationError(ThreeDSError.CardNotEligible))
         assertFalse(PurseThreeDS.isIntegrationError(ThreeDSError.NetworkError))
         assertFalse(PurseThreeDS.isIntegrationError(ThreeDSError.VersioningFailed(502, "urn:eu.purse:threeds:partner-error")))

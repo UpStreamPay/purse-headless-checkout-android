@@ -42,8 +42,17 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
      * requires its CVV ([eu.purse.partnerui.PayToken.requiresCvv]) needs the CVV-only form's vault
      * token exactly like a fresh card needs the full form's.
      */
-    override suspend fun validateUi(context: PartnerUiContext): Boolean =
-        context.token?.requiresCvv == false || context.collected[COLLECTED_TOKEN] is String
+    override suspend fun validateUi(context: PartnerUiContext): Boolean {
+        // Purse 3DS: nothing pays without the transaction the coordinator's submit() versioned —
+        // Orchestration refuses the /validate — so its absence is the same "form never submitted"
+        // refusal (a typed ValidateFailed), saved card with no CVV included.
+        if (PurseThreeDS.isActive(context) &&
+            !PurseThreeDS.hasTransaction(context.collected, COLLECTED_THREEDS_TRANS_ID, COLLECTED_THREEDS_SDK)
+        ) {
+            return false
+        }
+        return context.token?.requiresCvv == false || context.collected[COLLECTED_TOKEN] is String
+    }
 
     /**
      * `partner_data.browser` ([COLLECTED_BROWSER]) rides on `/validate`, fresh card and saved token
@@ -184,6 +193,12 @@ class CardPlugin(override val partner: Partner) : PartnerUiPlugin {
 
         /** Purse 3DS: Secure Fields' `sdk` block (`ThreeDSSdkBlock.toJson()`), sent as `partner_data.sdk`. */
         internal const val COLLECTED_THREEDS_SDK = "cardThreeDSSdk"
+
+        /**
+         * Purse 3DS: a native challenge is on screen. Kept in the checkout so a coordinator rebuilt
+         * under it (Activity recreated) ends the attempt instead of leaving it hanging.
+         */
+        internal const val COLLECTED_THREEDS_CHALLENGE_PENDING = "cardThreeDSChallengePending"
 
         /**
          * The [ThreeDSRunner] the card form lends `preValidation` for a PSP's device-data collection.

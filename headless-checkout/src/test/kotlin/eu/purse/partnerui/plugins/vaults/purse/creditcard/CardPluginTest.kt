@@ -161,6 +161,23 @@ class CardPluginTest {
     }
 
     @Test
+    fun `validateUi refuses a Purse 3DS item the coordinator never versioned, saved card without CVV included`() = runBlocking {
+        val plugin = CardPlugin(Partner.Purse)
+        val noCvv = PayToken(value = "tok-1", requiresCvv = false, walletTokenId = "wallet-id")
+        val versioned = mapOf(
+            CardPlugin.COLLECTED_TOKEN to "vft-1",
+            CardPlugin.COLLECTED_THREEDS_TRANS_ID to "3ds-tx",
+            CardPlugin.COLLECTED_THREEDS_SDK to sdkBlock,
+        )
+
+        assertFalse(plugin.validateUi(context(emptyMap(), token = noCvv, threeDsVendor = "NETCETERA")))
+        assertFalse(plugin.validateUi(context(mapOf(CardPlugin.COLLECTED_TOKEN to "vft-1"), threeDsVendor = "NETCETERA")))
+        assertTrue(plugin.validateUi(context(versioned, threeDsVendor = "NETCETERA")))
+        assertTrue(plugin.validateUi(context(versioned - CardPlugin.COLLECTED_TOKEN, token = noCvv, threeDsVendor = "NETCETERA")))
+        assertTrue("unchanged elsewhere", plugin.validateUi(context(emptyMap(), token = noCvv, threeDsVendor = "PARTNER")))
+    }
+
+    @Test
     fun `a Purse 3DS session without a versioned transaction stops before validate`() {
         FakePaymentApi().use { api ->
             val collected = mapOf(CardPlugin.COLLECTED_TOKEN to "vft-1", CardPlugin.COLLECTED_BROWSER to browser)

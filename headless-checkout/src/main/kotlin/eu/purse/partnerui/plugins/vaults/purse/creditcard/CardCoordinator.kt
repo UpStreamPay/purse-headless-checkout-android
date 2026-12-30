@@ -13,6 +13,7 @@ import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +62,8 @@ import eu.purse.securefields.threeds.ThreeDSSdkBlock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -131,6 +134,7 @@ fun rememberCardCoordinator(host: PluginHost, listener: PaymentElementListener):
     val coordinator = remember(sdk, host) {
         CardCoordinator(sdk, host, androidContext, mode, payToken, theme, texts, scope, listener, purseThreeDS)
     }
+    LaunchedEffect(coordinator) { coordinator.concludeInterruptedChallenge() }
     val redirectLauncher = rememberLauncherForActivityResult(RedirectionCheckoutContract()) { coordinator.onRedirectReturn(it) }
     coordinator.launchRedirect = { action -> redirectLauncher.launch(action) }
     val challengeLauncher = rememberLauncherForActivityResult(ThreeDSChallengeContract()) { coordinator.onThreeDSChallengeReturn(it) }
@@ -422,22 +426,66 @@ class CardCoordinator internal constructor(
         }
         dispatch(PluginEvent.Redirect)
         listener.onRequiresAction()
+        // Outlives this coordinator: if the Activity is recreated under the challenge, the
+        // composition — and this coroutine — goes, and nothing would ever end the attempt.
+        markChallengePending(true)
         val outcome = try {
             val activity = androidContext.findActivity() ?: error("no Activity to show the 3-D Secure challenge over")
             val challenge = sdk.challenge(challengeData, activity)
             Log.d(tag, "Purse 3DS challenge ended: ${challenge.result} (${challenge.challengeStatus})")
             PurseThreeDS.outcomeOf(result, challenge)
         } catch (e: CancellationException) {
-            throw e
+            // This coordinator's own scope gone: the marker hands the end to the next one.
+            currentCoroutineContext().ensureActive()
+            // Anything else cancelled under us (Secure Fields torn down): the challenge ended, the
+            // validation is spent, never a failed attempt.
+            challengeCutShort(e)
         } catch (e: Exception) {
-            // Only the error's stable code: an SDK message is not ours to log.
-            Log.w(tag, "Purse 3DS challenge did not run: ${(e as? SecureFieldsException.ThreeDS)?.error?.code ?: e.javaClass.simpleName}")
-            sdk.releaseThreeDS()
-            PaymentOutcome.ReturnedFromRedirect(null)
+            challengeCutShort(e)
         }
+        markChallengePending(false)
         submitting = false
         listener.onOutcome(outcome)
         return true
+    }
+
+    /** A Purse 3DS challenge that could not run or end on the device: the server settles the payment. */
+    private fun challengeCutShort(e: Exception): PaymentOutcome {
+        // Only the error's stable code: an SDK message is not ours to log.
+        Log.w(tag, "Purse 3DS challenge did not run: ${(e as? SecureFieldsException.ThreeDS)?.error?.code ?: e.javaClass.simpleName}")
+        sdk.releaseThreeDS()
+        return PaymentOutcome.ReturnedFromRedirect(null)
+    }
+
+    /** Records in the checkout (kept across a recreated Activity and its saved state) that a challenge is up. */
+    private fun markChallengePending(pending: Boolean) {
+        runCatching {
+            val collected = cardHost.buildContext().collected
+            cardHost.setCollected(
+                if (pending) {
+                    collected + (CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING to true)
+                } else {
+                    collected - CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING
+                },
+            )
+        }
+    }
+
+    /**
+     * A coordinator built while an earlier one's Purse 3DS challenge was still up — the host
+     * Activity recreated under it. That challenge's result is lost with the earlier coordinator, and
+     * the session's validation is spent: the attempt ends as [PaymentOutcome.ReturnedFromRedirect],
+     * confirmed from the merchant's backend, and the submit guard stays up (a second `/validate`
+     * would be refused). Called once when the coordinator is first composed.
+     */
+    internal fun concludeInterruptedChallenge() {
+        val pending = runCatching {
+            cardHost.buildContext().collected[CardPlugin.COLLECTED_THREEDS_CHALLENGE_PENDING] == true
+        }.getOrDefault(false)
+        if (!pending) return
+        markChallengePending(false)
+        submitting = true
+        listener.onOutcome(PaymentOutcome.ReturnedFromRedirect(null))
     }
 
     /**
